@@ -207,8 +207,9 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
    on `Library::accountChanged` (LYR-14) and asks again on `NetworkWatch::back` (LYR-17).
 2. Loads the built-in base skin `:/skins/base-2.91.wsz` (`Skins::Skin::BuiltinBase()`). It is also
    the fallback for bitmaps other skins lack.
-3. With `audio`, calls `AudioEngine::init()`. On failure it logs `Audio: <message>` and the app
-   runs without sound; on success it logs `Audio backend: <name>`.
+3. Restores the engine's volume and balance from settings. With `audio`, calls
+   `AudioEngine::init()`. On failure it logs `Audio: <message>` and the app runs without sound;
+   on success it logs `Audio backend: <name>`.
 4. Loads `skinOverride`, or else the `skin` setting. A `Skins::Error` logs
    `Skin: <what>; using the built-in one`.
 5. Creates the main, equalizer, playlist, now-playing and lyrics windows and the cover cache (`<temp
@@ -234,8 +235,8 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
    tabs Yandex Music and Spotify on their catalogues; its `loginRequested(tab)` posts that
    account's `login()`.
 7. Restores the settings (`App::Settings`, below) and connects the windows:
-   - the equalizer's shade mode shows and sets the main window's volume and balance (`setMixer`,
-     `volumeRequested`, `balanceRequested`);
+   - the equalizer's shade mode sends volume and balance requests to the engine. `setMixer` takes
+     the engine's values before the windows are shown and whenever either value changes;
    - the equalizer's `statusText` goes to the main window's marquee;
    - Milkdrop's `statusText` (a preset picked by hand: `Milkdrop: <name>`) goes to the marquee,
      connected after the saved preset is restored;
@@ -244,9 +245,10 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
    - Milkdrop is told whether the engine state is `Playing`.
 8. `WindowSet::restore()`: the saved shade state of the main, equalizer and playlist windows, then
    `scale` to every window, then `alwaysOnTop`; its `saveRequested` goes to `saveState()`.
-9. With `mediaIntegration`, creates `Integrations::MediaControls` with four hooks: volume, set
-   volume, raise (`WindowSet::bringToFront()`) and quit (`quit()`). On top of it, `Mpris` in a build
-   with `QIYAA_HAVE_MPRIS`, or `Smtc` in a build with `QIYAA_HAVE_SMTC`, or `MacMediaControls` with
+9. With `mediaIntegration`, creates `Integrations::MediaControls`. Its volume hooks read and set
+   the engine's volume, and its raise and quit hooks call `WindowSet::bringToFront()` and `quit()`.
+   The engine's `volumeChanged` is forwarded to `MediaControls`. The platform adapter is `Mpris`
+   with `QIYAA_HAVE_MPRIS`, `Smtc` with `QIYAA_HAVE_SMTC`, or `MacMediaControls` with
    `QIYAA_HAVE_MAC_MEDIA_CONTROLS` on macOS.
 10. Connects `NetworkWatch::onlineChanged` to `Player::setNetworkOnline`, and with audio on and not
     offline starts it (its `back` went to the host session in step 6).
@@ -259,8 +261,8 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
 stored jam (`JamBridge::offerStored()`), looks for a token (`Account::start()`) and for the saved
 Spotify credentials (`SpotifyAccount::start()`).
 
-**`saveState()`** always writes `volume`, `balance`, `vis/mode`, `time/remaining` and
-`equalizer/auto`, then the positions (`WindowSet::savePositions()`, below). It runs on the
+**`saveState()`** always writes the engine's `volume` and `balance` along with `vis/mode`,
+`time/remaining` and `equalizer/auto`, then the positions (`WindowSet::savePositions()`, below). It runs on the
 `WindowSet`'s `saveRequested` (a window finished a move, a shade changed, a `setScale` with
 `ScaleScope::Saved`), on a choice in the Visualization submenu, in `quit()` and on `aboutToQuit`.
 The other settings are written the moment they change, each by its setter of `App::Settings`.
@@ -842,8 +844,8 @@ public:
   number becomes 0). Only a few are checked here: `vis/mode` is clamped to 0..2, since
   `Application` casts it to `Ui::MainWindow::VisMode`; `shuffle/algorithm`, `playback/quality` and
   `language` fall back for anything they do not know; `jam/server` is trimmed.
-- The rest is clamped by whoever uses it. Volume, balance, scale, the resize steps (0..40 per axis)
-  and the Milkdrop seconds are clamped by the windows. The equalizer's values are clamped to
+- The rest is clamped by whoever uses it. The engine normalizes volume and balance. The windows
+  clamp scale, the resize steps (0..40 per axis) and the Milkdrop seconds. The equalizer's values are clamped to
   ±12 dB by the engine only, so the equalizer window draws an out-of-range value as stored.
 
 ## File format: `settings.ini`

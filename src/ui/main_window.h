@@ -35,11 +35,6 @@ public:
     MainWindow(Core::Player* player, Audio::AudioEngine* engine, const Skins::Skin* skin, QWidget* parent = nullptr);
     ~MainWindow() override;
 
-    void setVolume(int value);
-    void setBalance(int value);
-    int volume() const { return volumePercent; }
-    int balance() const { return balancePercent; }
-
     void setEqButton(bool on);
     void setPlaylistButton(bool on);
 
@@ -62,8 +57,6 @@ Q_SIGNALS:
     void sourcesMenuRequested(QPoint globalPos);
     void minimizedChanged(bool minimized);
     void activated();
-    void volumeChanged(int volume);
-    void balanceChanged(int balance);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -126,8 +119,6 @@ private:
     QElapsedTimer lastFullRepaint;
     Element pressedElement = Element::None;
     bool pressedInside = false;
-    int volumePercent = 75;
-    int balancePercent = 0;
     double seekPreview = -1;
     bool eqOn = false;
     bool playlistOn = false;

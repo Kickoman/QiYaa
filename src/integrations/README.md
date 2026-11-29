@@ -118,7 +118,7 @@ Q_SIGNALS:
   `Player::stateChanged`; `modesChanged` follows
   `Player::modesChanged`; `seeked` follows `Player::seeked` (the clamped target in seconds, after
   every successful seek, whoever asked for it). `volumeChanged` is emitted by whoever owns the
-  volume: the app connects `Ui::MainWindow::volumeChanged` to it. Everything runs on the thread of
+  volume: the app connects `Audio::AudioEngine::volumeChanged` to it. Everything runs on the thread of
   `Core::Player`, the GUI thread.
 - **Ownership.** `player` and `covers` are raw pointers that must outlive the object; `player`
   must not be null. `hooks` is copied in; any of
@@ -130,8 +130,8 @@ Q_SIGNALS:
   paused would resume it.
 - `canSeek()` being true does not mean `seekTo` succeeds: the engine seeks only within the part
   of the track already downloaded, so an early seek returns false and emits no `seeked`.
-- A `setVolume` hook must lead to `volumeChanged`, or MPRIS clients keep the old value.
-  `Ui::MainWindow::setVolume` emits only when the clamped value actually changed.
+- The `setVolume` hook updates the engine, whose `volumeChanged` tells MPRIS clients about a
+  change in the clamped value.
 - `hooks()` is the copy taken at construction; changing the caller's `Hooks` later has no effect.
 
 ## `Mpris` (`mpris.h`)
@@ -381,7 +381,7 @@ The module defines no exception type and lets none out of its API; there is no
 ## Not here
 
 - Whether media integration is on (`App::Application::Options::mediaIntegration`, off for
-  `--screenshot`), the hook implementations, the `MainWindow::volumeChanged` connection and the
+  `--screenshot`), the hook implementations, the `AudioEngine::volumeChanged` connection and the
   choice of backend:
   [src/app](../app/README.md). So are Winamp's in-app transport keys (Z X C V B and the arrows).
 - What play, pause, next, previous, shuffle, repeat and seeking actually do, and the cover cache

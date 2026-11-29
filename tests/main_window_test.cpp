@@ -138,9 +138,9 @@ private Q_SLOTS:
 
     void volumeSliderFollowsMouse() {
         send(QEvent::MouseButtonPress, {107 + 7, 62}, Qt::LeftButton);  // far left of the slider
-        QCOMPARE(window->volume(), 0);
+        QCOMPARE(engine->volume(), 0);
         send(QEvent::MouseMove, {107 + 61, 62}, Qt::LeftButton);  // far right
-        QCOMPARE(window->volume(), 100);
+        QCOMPARE(engine->volume(), 100);
         send(QEvent::MouseButtonRelease, {107 + 61, 62}, Qt::NoButton);
     }
 

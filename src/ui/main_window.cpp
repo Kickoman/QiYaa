@@ -101,6 +101,8 @@ MainWindow::MainWindow(Core::Player* player, Audio::AudioEngine* engine, const S
     // The shuffle button shows shuffleActive(), which a wave switches off.
     connect(corePlayer, &Core::Player::queueReplaced, this, qOverload<>(&QWidget::update));
     connect(corePlayer, &Core::Player::modesChanged, this, qOverload<>(&QWidget::update));
+    connect(audioEngine, &Audio::AudioEngine::volumeChanged, this, qOverload<>(&QWidget::update));
+    connect(audioEngine, &Audio::AudioEngine::balanceChanged, this, qOverload<>(&QWidget::update));
     refreshTimer();
 }
 
@@ -140,17 +142,6 @@ QPoint MainWindow::globalAt(QPoint skinPos) const {
     return mapToGlobal(QPoint(qRound(skinPos.x() * scale()), qRound(skinPos.y() * scale())));
 }
 
-void MainWindow::setVolume(int value) {
-    value = std::clamp(value, 0, 100);
-    const bool changed = value != volumePercent;
-    volumePercent = value;
-    audioEngine->setVolume(volumePercent);
-    update();
-    if (changed) {
-        Q_EMIT volumeChanged(volumePercent);
-    }
-}
-
 void MainWindow::setShaded(bool shaded) {
     if (shaded == isShaded()) {
         return;
@@ -158,20 +149,6 @@ void MainWindow::setShaded(bool shaded) {
     applyShade(shaded, shaded ? QSize(275, 14) : Skins::MainWindowSprites::kSize);
     refreshTimer();
     update();
-}
-
-void MainWindow::setBalance(int value) {
-    value = std::clamp(value, -100, 100);
-    if (std::abs(value) < 8) {
-        value = 0;
-    }
-    const bool changed = value != balancePercent;
-    balancePercent = value;
-    audioEngine->setBalance(balancePercent);
-    update();
-    if (changed) {
-        Q_EMIT balanceChanged(balancePercent);
-    }
 }
 
 void MainWindow::setStatusText(const QString& text) {
@@ -265,15 +242,14 @@ QString MainWindow::marqueeText() const {
         return statusText;
     }
     if (pressedElement == Element::Volume) {
-        return QStringLiteral("VOLUME: %1%").arg(volumePercent);
+        return QStringLiteral("VOLUME: %1%").arg(audioEngine->volume());
     }
     if (pressedElement == Element::Balance) {
-        if (balancePercent == 0) {
+        const int balance = audioEngine->balance();
+        if (balance == 0) {
             return QStringLiteral("BALANCE: CENTER");
         }
-        return QStringLiteral("BALANCE: %1% %2")
-            .arg(std::abs(balancePercent))
-            .arg(balancePercent < 0 ? "LEFT" : "RIGHT");
+        return QStringLiteral("BALANCE: %1% %2").arg(std::abs(balance)).arg(balance < 0 ? "LEFT" : "RIGHT");
     }
     if (pressedElement == Element::Position && seekPreview >= 0) {
         const double duration = corePlayer->durationSeconds();
@@ -498,7 +474,8 @@ void MainWindow::paintSkin(QPainter& painter) {
     );
 
     {
-        const int frame = static_cast<int>(std::lround(volumePercent / 100.0 * 28));
+        const int volume = audioEngine->volume();
+        const int frame = static_cast<int>(std::lround(volume / 100.0 * 28));
         const int offset = std::max(0, (frame - 1) * Skins::kSliderFrameStep);
         activeSkin.draw(
             painter,
@@ -506,9 +483,9 @@ void MainWindow::paintSkin(QPainter& painter) {
             QRect(0, offset, Skins::MainWindowSprites::kVolume.width(), Skins::kSliderFrameHeight),
             Skins::MainWindowSprites::kVolume.topLeft()
         );
-        const int x = static_cast<int>(std::lround(
-            volumePercent / 100.0 * (Skins::MainWindowSprites::kVolume.width() - Skins::kVolumeThumb.width())
-        ));
+        const int x = static_cast<int>(
+            std::lround(volume / 100.0 * (Skins::MainWindowSprites::kVolume.width() - Skins::kVolumeThumb.width()))
+        );
         activeSkin.draw(
             painter,
             TSheet::Volume,
@@ -517,7 +494,8 @@ void MainWindow::paintSkin(QPainter& painter) {
         );
     }
     {
-        const int offset = static_cast<int>(std::abs(balancePercent) / 100.0 * 27) * Skins::kSliderFrameStep;
+        const int balance = audioEngine->balance();
+        const int offset = static_cast<int>(std::abs(balance) / 100.0 * 27) * Skins::kSliderFrameStep;
         activeSkin.draw(
             painter,
             TSheet::Balance,
@@ -525,7 +503,7 @@ void MainWindow::paintSkin(QPainter& painter) {
             Skins::MainWindowSprites::kBalance.topLeft()
         );
         const int x = static_cast<int>(std::lround(
-            (balancePercent + 100) / 200.0 * (Skins::MainWindowSprites::kBalance.width() - Skins::kBalanceThumb.width())
+            (balance + 100) / 200.0 * (Skins::MainWindowSprites::kBalance.width() - Skins::kBalanceThumb.width())
         ));
         activeSkin.draw(
             painter,
@@ -700,12 +678,12 @@ void MainWindow::updateSliderFromMouse(Element element, QPoint point) {
     };
     switch (element) {
         case Element::Volume:
-            setVolume(static_cast<int>(
+            audioEngine->setVolume(static_cast<int>(
                 std::lround(fraction(Skins::MainWindowSprites::kVolume, Skins::kVolumeThumb.width()) * 100)
             ));
             break;
         case Element::Balance:
-            setBalance(static_cast<int>(
+            audioEngine->setBalance(static_cast<int>(
                 std::lround(fraction(Skins::MainWindowSprites::kBalance, Skins::kBalanceThumb.width()) * 200 - 100)
             ));
             break;
@@ -747,8 +725,8 @@ void MainWindow::activate(Element element) {
 void MainWindow::wheelEvent(QWheelEvent* event) {
     const int steps = wheelSteps(event);
     if (steps != 0) {
-        setVolume(volumePercent + steps * 4);
-        setStatusText(QStringLiteral("VOLUME: %1%").arg(volumePercent));
+        audioEngine->setVolume(audioEngine->volume() + steps * 4);
+        setStatusText(QStringLiteral("VOLUME: %1%").arg(audioEngine->volume()));
     }
 }
 

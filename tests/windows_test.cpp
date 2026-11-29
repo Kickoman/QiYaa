@@ -3,6 +3,7 @@
 #include "core/continuation.h"
 #include "core/cover_cache.h"
 #include "core/jam_mode.h"
+#include "skins/sprites.h"
 #ifdef QIYAA_HAVE_JAM
 #include "jam/host_session.h"
 #include "jam/session_store.h"
@@ -884,7 +885,7 @@ private Q_SLOTS:
     }
 
     void smoothScrollWheelChangesVolume() {
-        main->setVolume(50);
+        application->engine()->setVolume(50);
         for (int i = 0; i < 3; ++i) {  // three 40-unit touchpad deltas = one notch
             QWheelEvent wheel(
                 QPointF(150, 60),
@@ -898,7 +899,7 @@ private Q_SLOTS:
             );
             QCoreApplication::sendEvent(main, &wheel);
         }
-        QCOMPARE(main->volume(), 54);
+        QCOMPARE(application->engine()->volume(), 54);
     }
 
     void eqButtonTogglesWindow() {
@@ -1151,24 +1152,75 @@ private Q_SLOTS:
         QVERIFY(!main->isShaded());
     }
 
-    void eqShadeSlidersDriveMainVolume() {
+    void mainAndEqualizerSlidersDriveTheEngine() {
         eq->setShaded(true);
-        const QPoint volumeRight(61 + 96, 7);  // right end of the mini volume slider
-        SendMouseEvent(
-            eq, QEvent::MouseButtonPress, volumeRight, eq->mapToGlobal(volumeRight), Qt::LeftButton, Qt::LeftButton
-        );
-        SendMouseEvent(
-            eq, QEvent::MouseButtonRelease, volumeRight, eq->mapToGlobal(volumeRight), Qt::LeftButton, Qt::NoButton
-        );
-        QCOMPARE(main->volume(), 100);
-        const QPoint balanceLeft(164, 7);  // left end of the mini balance slider
-        SendMouseEvent(
-            eq, QEvent::MouseButtonPress, balanceLeft, eq->mapToGlobal(balanceLeft), Qt::LeftButton, Qt::LeftButton
-        );
-        SendMouseEvent(
-            eq, QEvent::MouseButtonRelease, balanceLeft, eq->mapToGlobal(balanceLeft), Qt::LeftButton, Qt::NoButton
-        );
-        QCOMPARE(main->balance(), -100);
+        Click(main, Skins::MainWindowSprites::kVolume.topLeft());
+        QCOMPARE(application->engine()->volume(), 0);
+        Click(main, Skins::MainWindowSprites::kBalance.topRight());
+        QCOMPARE(application->engine()->balance(), 100);
+
+        Click(eq, Skins::EqualizerShadeSprites::kVolume.topRight());
+        QCOMPARE(application->engine()->volume(), 100);
+        Click(eq, Skins::EqualizerShadeSprites::kBalance.topLeft());
+        QCOMPARE(application->engine()->balance(), -100);
+        Click(eq, Skins::EqualizerShadeSprites::kBalance.center());
+        QCOMPARE(application->engine()->balance(), 0);
+    }
+
+    void mixerSettingsAreRenderedAtStartupAndSavedFromTheEngine() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+        {
+            QSettings saved(settingsFile, QSettings::IniFormat);
+            saved.setValue(QStringLiteral("volume"), 35);
+            saved.setValue(QStringLiteral("balance"), -40);
+            saved.setValue(QStringLiteral("equalizer/shaded"), true);
+        }
+        const App::Application::Options options = OptionsWithSettings(settingsFile);
+        {
+            App::Application started(options);
+            started.start();
+            auto* engine = started.engine();
+            QCOMPARE(engine->volume(), 35);
+            QCOMPARE(engine->balance(), -40);
+            QVERIFY(started.equalizerWindow()->isShaded());
+
+            const auto sliders = [&started] {
+                return QList<QImage>{
+                    started.mainWindow()->grab(Skins::MainWindowSprites::kVolume).toImage(),
+                    started.mainWindow()->grab(Skins::MainWindowSprites::kBalance).toImage(),
+                    started.equalizerWindow()->grab(Skins::EqualizerShadeSprites::kVolume).toImage(),
+                    started.equalizerWindow()->grab(Skins::EqualizerShadeSprites::kBalance).toImage()
+                };
+            };
+            const QList<QImage> initial = sliders();
+            QSignalSpy volumeRequests(started.equalizerWindow(), &Ui::EqualizerWindow::volumeRequested);
+            QSignalSpy balanceRequests(started.equalizerWindow(), &Ui::EqualizerWindow::balanceRequested);
+            engine->setVolume(75);
+            engine->setBalance(0);
+            const QList<QImage> defaults = sliders();
+            for (qsizetype i = 0; i < initial.size(); ++i) {
+                QVERIFY(initial.at(i) != defaults.at(i));
+            }
+            engine->setVolume(35);
+            engine->setBalance(-40);
+            QCOMPARE(sliders(), initial);
+            QCOMPARE(volumeRequests.size(), 0);
+            QCOMPARE(balanceRequests.size(), 0);
+
+            engine->setVolume(62);
+            engine->setBalance(28);
+            started.saveState();
+        }
+        const QSettings saved(settingsFile, QSettings::IniFormat);
+        QCOMPARE(saved.value(QStringLiteral("volume")).toInt(), 62);
+        QCOMPARE(saved.value(QStringLiteral("balance")).toInt(), 28);
+
+        App::Application restarted(options);
+        restarted.start();
+        QCOMPARE(restarted.engine()->volume(), 62);
+        QCOMPARE(restarted.engine()->balance(), 28);
     }
 
     void mainShadeTransportWorks() {
