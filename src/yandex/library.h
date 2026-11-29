@@ -10,6 +10,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <optional>
 
 namespace Yandex {
@@ -76,7 +77,7 @@ public:
 
     ApiClient* api() const { return apiClient; }
 
-    void connectAccount(TCallback<Account> callback);
+    void connectAccount(TCallback<Account> callback, std::function<bool()> isCurrent = {});
     void logout();
     bool isLoggedIn() const { return !accountData.uid.isEmpty(); }
     const Account& account() const { return accountData; }

@@ -63,10 +63,15 @@ void Web::forgetTokens() {
     clientTokenUntilMs = 0;
     bearer.clear();
     bearerUntilMs = 0;
-    ++tokenRequest;
+    ++sessionGeneration;
+    const WebReply failure = signedOutReply();
+    finishTokens(&failure);
+}
+
+WebReply Web::signedOutReply() {
     WebReply failure = Failure(tr("not logged in to Spotify"));
     failure.status = 401;
-    finishTokens(&failure);
+    return failure;
 }
 
 WebReply Web::ReplyOf(QNetworkReply* reply) {
@@ -117,15 +122,17 @@ void Web::fetchClientToken(const QByteArray& body, int round) {
     request.setRawHeader("User-Agent", agent);
     request.setTransferTimeout(kTimeoutMs);
     QNetworkReply* reply = post(request, body);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, round, requestId = tokenRequest] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, round, generation = sessionGeneration] {
         reply->deleteLater();
-        if (requestId != tokenRequest) {
+        if (generation != sessionGeneration) {
             return;
         }
         const WebReply result = ReplyOf(reply);
         if (!result.ok()) {
             reportFailed(result);
-            finishTokens(&result);
+            if (generation == sessionGeneration) {
+                finishTokens(&result);
+            }
             return;
         }
         const SpotifyProtocol::TClientTokenReply parsed = SpotifyProtocol::ParseClientToken(View(result.body));
@@ -143,7 +150,9 @@ void Web::fetchClientToken(const QByteArray& body, int round) {
         if (!solution) {
             const WebReply failure = Failure(tr("Spotify did not give a client token"));
             report(WebProblem::Content);
-            finishTokens(&failure);
+            if (generation == sessionGeneration) {
+                finishTokens(&failure);
+            }
             return;
         }
         fetchClientToken(Bytes(SpotifyProtocol::ClientTokenAnswer(challenge->state, *solution)), round + 1);
@@ -153,8 +162,7 @@ void Web::fetchClientToken(const QByteArray& body, int round) {
 void Web::fetchBearer(const QByteArray& requestBody, int round) {
     const SpotifyProtocol::Credentials& credentials = session->credentials();
     if (credentials.type != SpotifyProtocol::AuthenticationType::StoredCredentials || credentials.data.empty()) {
-        WebReply failure = Failure(tr("not logged in to Spotify"));
-        failure.status = 401;
+        const WebReply failure = signedOutReply();
         finishTokens(&failure);
         return;
     }
@@ -170,15 +178,17 @@ void Web::fetchBearer(const QByteArray& requestBody, int round) {
     request.setRawHeader("User-Agent", agent);
     request.setTransferTimeout(kTimeoutMs);
     QNetworkReply* reply = post(request, body);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, round, requestId = tokenRequest] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, round, generation = sessionGeneration] {
         reply->deleteLater();
-        if (requestId != tokenRequest) {
+        if (generation != sessionGeneration) {
             return;
         }
         const WebReply result = ReplyOf(reply);
         if (!result.ok()) {
             reportFailed(result);
-            finishTokens(&result);
+            if (generation == sessionGeneration) {
+                finishTokens(&result);
+            }
             return;
         }
         const SpotifyProtocol::TLogin5Reply parsed = SpotifyProtocol::ParseLogin5(View(result.body));
@@ -199,7 +209,9 @@ void Web::fetchBearer(const QByteArray& requestBody, int round) {
                 failure.status = 401;
             }
             reportFailed(failure);
-            finishTokens(&failure);
+            if (generation == sessionGeneration) {
+                finishTokens(&failure);
+            }
             return;
         }
         const SpotifyProtocol::TBytes answer = SpotifyProtocol::Login5Request(
@@ -210,7 +222,7 @@ void Web::fetchBearer(const QByteArray& requestBody, int round) {
 }
 
 void Web::spclient(const WebRequest& request, TReply done) {
-    send(request, false, std::move(done), false);
+    send(request, false, std::move(done), sessionGeneration, false);
 }
 
 void Web::pathfinder(const QByteArray& query, TReply done) {
@@ -222,11 +234,19 @@ void Web::pathfinder(const QByteArray& query, TReply done) {
         .accept = "application/json",
         .accountQuery = false,
     };
-    send(request, true, std::move(done), false);
+    send(request, true, std::move(done), sessionGeneration, false);
 }
 
-void Web::send(const WebRequest& request, bool onPathfinder, TReply done, bool retried) {
+void Web::send(const WebRequest& request, bool onPathfinder, TReply done, quint64 generation, bool retried) {
+    if (generation != sessionGeneration) {
+        done(signedOutReply());
+        return;
+    }
     withTokens([=, this](const WebReply* failure) {
+        if (generation != sessionGeneration) {
+            done(signedOutReply());
+            return;
+        }
         if (failure) {
             done(*failure);
             return;
@@ -256,19 +276,25 @@ void Web::send(const WebRequest& request, bool onPathfinder, TReply done, bool r
         QNetworkReply* reply = networkManager->sendCustomRequest(message, request.method, request.body);
         connect(reply, &QNetworkReply::finished, this, [=, this] {
             reply->deleteLater();
+            if (generation != sessionGeneration) {
+                done(signedOutReply());
+                return;
+            }
             const WebReply result = ReplyOf(reply);
             if (!retried && result.status == 401) {
                 bearer.clear();
-                send(request, onPathfinder, done, true);
+                send(request, onPathfinder, done, generation, true);
                 return;
             }
             const int retryAfterMs = reply->rawHeader("Retry-After").toInt() * 1000;
             if (!retried && result.status == 429 && retryAfterMs <= kLongestRetryAfterMs) {
-                QTimer::singleShot(retryAfterMs, this, [=, this] { send(request, onPathfinder, done, true); });
+                QTimer::singleShot(retryAfterMs, this, [=, this] {
+                    send(request, onPathfinder, done, generation, true);
+                });
                 return;
             }
             reportFailed(result);
-            done(result);
+            done(generation == sessionGeneration ? result : signedOutReply());
         });
     });
 }

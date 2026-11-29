@@ -171,6 +171,36 @@ private Q_SLOTS:
         QCOMPARE(stack.ownToken(), QByteArray("stored-token"));
     }
 
+    void logoutFromConnectingStatusStopsTheRequest() {
+        Stack stack;
+        connect(&stack.base, &App::Account::statusText, this, [&](const QString& text) {
+            if (text == QStringLiteral("Connecting to Yandex Music…")) {
+                stack.base.logout();
+            }
+        });
+        QVERIFY(!stack.account.applyToken(QStringLiteral("test-token"), true));
+        QCOMPARE(stack.base.state(), State::SignedOut);
+        QVERIFY(stack.api.token().isEmpty());
+        QTest::qWait(100);
+        QVERIFY(stack.server.requests().isEmpty());
+    }
+
+    void aNewLoginFromConnectingStatusReplacesTheOriginalRequest() {
+        Stack stack;
+        bool replacing = false;
+        connect(&stack.base, &App::Account::statusText, this, [&](const QString& text) {
+            if (!replacing && text == QStringLiteral("Connecting to Yandex Music…")) {
+                replacing = true;
+                QVERIFY(stack.account.applyToken(QStringLiteral("second-token"), true));
+            }
+        });
+        QVERIFY(!stack.account.applyToken(QStringLiteral("first-token"), true));
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QCOMPARE(stack.server.requests().size(), 1);
+        QCOMPARE(stack.server.requests().first().headers.value("authorization"), QByteArray("OAuth second-token"));
+        QCOMPARE(stack.ownToken(), QByteArray("second-token"));
+    }
+
     void anObsoleteLoginCannotWriteTheProfileOrToken_data() {
         QTest::addColumn<bool>("replace");
         QTest::newRow("logout") << false;

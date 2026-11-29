@@ -98,7 +98,9 @@ refused every hash. A network failure is not reported. `report(problem, status)`
 that read the answers (`FileDownload`, `SpotifySource::Library`) say the same.
 
 `Web::forgetTokens()` clears cached tokens and invalidates unfinished token fetches. Requests
-waiting for those tokens complete with an account failure.
+waiting for those tokens complete with an account failure. Outstanding API requests and
+scheduled retries from the cleared session also complete with an account failure when
+their response or timer arrives.
 
 ## `FileDownload`
 

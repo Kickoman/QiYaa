@@ -52,6 +52,7 @@ private:
     QString file;
     std::vector<std::uint8_t> savedData;
     std::optional<Way> pendingWay;
+    std::optional<Attempt> sessionAttempt;
 };
 
 }  // namespace App

@@ -20,37 +20,47 @@ bool Account::runLoginDialog(QDialog& dialog) {
     const QScopedValueRollback guard(loginDialog, &dialog);
     setState(State::SigningIn);
     const bool accepted = state() == State::SigningIn && dialog.exec() == QDialog::Accepted;
-    if (!accepted && !authenticating && state() == State::SigningIn) {
+    if (!accepted && !activeAttempt && state() == State::SigningIn) {
         setState(State::SignedOut);
     }
     return accepted;
 }
 
-bool Account::beginAuthentication() {
+std::optional<Account::Attempt> Account::beginAuthentication() {
     if (clearing || state() == State::SignedIn) {
+        return std::nullopt;
+    }
+    const Attempt attempt = ++lastAttempt;
+    activeAttempt = attempt;
+    setState(State::SigningIn);
+    return isCurrentAttempt(attempt) ? activeAttempt : std::nullopt;
+}
+
+bool Account::isCurrentAttempt(Attempt attempt) const {
+    return activeAttempt == attempt;
+}
+
+bool Account::completeAuthentication(Attempt attempt, const QString& displayName) {
+    if (!isCurrentAttempt(attempt)) {
         return false;
     }
-    authenticating = true;
-    setState(State::SigningIn);
-    return authenticating;
-}
-
-void Account::completeAuthentication(const QString& displayName) {
-    if (!authenticating) {
-        return;
-    }
-    authenticating = false;
     name = displayName;
-    if (loginDialog) {
+    setState(State::SignedIn);
+    if (isCurrentAttempt(attempt) && loginDialog) {
         loginDialog->reject();
     }
-    setState(State::SignedIn);
+    return isCurrentAttempt(attempt);
 }
 
-void Account::failAuthentication() {
-    authenticating = false;
+void Account::failAuthentication(Attempt attempt) {
+    if (!isCurrentAttempt(attempt)) {
+        return;
+    }
+    activeAttempt.reset();
     name.clear();
-    setState(State::SignedOut);
+    if (!loginDialog) {
+        setState(State::SignedOut);
+    }
     Q_EMIT loginFailed();
 }
 
@@ -64,7 +74,7 @@ void Account::logout() {
     if (hadSession) {
         Q_EMIT loggingOut();
     }
-    authenticating = false;
+    activeAttempt.reset();
     if (loginDialog) {
         loginDialog->reject();
     }

@@ -69,18 +69,18 @@ QString Library::userPath(const QString& rest) const {
     return QStringLiteral("/users/%1/%2").arg(accountData.uid, rest);
 }
 
-void Library::connectAccount(TCallback<Account> callback) {
+void Library::connectAccount(TCallback<Account> callback, std::function<bool()> isCurrent) {
     QPointer<Library> self(this);
     const quint64 request = ++accountRequest;
-    apiClient->accountStatus([self, callback, request](const Account& account, const QString& error) {
-        if (!self || request != self->accountRequest) {
+    apiClient->accountStatus([self, callback, request, isCurrent](const Account& account, const QString& error) {
+        if (!self || request != self->accountRequest || (isCurrent && !isCurrent())) {
             return;
         }
         if (error.isEmpty()) {
             self->accountData = account;
             Q_EMIT self->accountChanged();
         }
-        if (self && request == self->accountRequest) {
+        if (self && request == self->accountRequest && (!isCurrent || isCurrent())) {
             callback(account, error);
         }
     });

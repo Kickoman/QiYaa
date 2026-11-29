@@ -647,6 +647,56 @@ private Q_SLOTS:
         QVERIFY(spotifyFailed.isEmpty());
     }
 
+    void restoreFailureKeepsTheManualLoginInProgress() {
+        using State = App::Account::State;
+        Tests::MockHttpServer yandex;
+        QTemporaryDir directory;
+        QNetworkAccessManager network;
+        const QUrl localProxy(yandex.baseUrl());
+        network.setProxy(
+            QNetworkProxy(QNetworkProxy::HttpProxy, localProxy.host(), static_cast<quint16>(localProxy.port()))
+        );
+        auto options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
+        options.network = &network;
+        App::Application app(options);
+        app.api()->setBaseUrl(yandex.baseUrl());
+        std::function<void()> release;
+        yandex.on("GET", "/account/status", [&release](const Tests::MockRequest&) {
+            return Tests::MockResponse{
+                .status = 500,
+                .body = "{}",
+                .defer = [&release](std::function<void()> send) { release = std::move(send); }
+            };
+        });
+
+        App::Account& account = *app.account();
+        qputenv("QIYAA_TOKEN", "test-token");
+        QVERIFY(account.restore());
+        QTRY_VERIFY(release);
+        QSignalSpy failed(&account, &App::Account::loginFailed);
+        QSignalSpy states(&account, &App::Account::stateChanged);
+        std::optional<State> stateWhileOpen;
+        const auto closeDialog = [&] {
+            if (auto* dialog = qobject_cast<Ui::LoginDialog*>(QApplication::activeModalWidget())) {
+                stateWhileOpen = account.state();
+                dialog->reject();
+            }
+        };
+        connect(&account, &App::Account::loginFailed, this, closeDialog);
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, this, closeDialog);
+        timeout.start(3000);
+        QTimer::singleShot(0, &account, release);
+        account.login();
+
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(stateWhileOpen, std::optional(State::SigningIn));
+        QCOMPARE(account.state(), State::SignedOut);
+        QCOMPARE(states.size(), 1);
+        QCOMPARE(states.first().at(0).value<State>(), State::SignedOut);
+    }
+
     void spotifySearchRemainsAvailableUntilReconnectIsRefused() {  // SPOT-18
 #ifdef QIYAA_HAVE_JAM
         Tests::MockHttpServer spotify;

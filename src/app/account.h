@@ -3,6 +3,8 @@
 #include <QObject>
 #include <QString>
 
+#include <optional>
+
 class QDialog;
 
 namespace App {
@@ -33,9 +35,11 @@ protected:
     bool canRestore() const;
     bool canOpenLoginDialog() const;
     bool runLoginDialog(QDialog& dialog);
-    bool beginAuthentication();
-    void completeAuthentication(const QString& displayName);
-    void failAuthentication();
+    using Attempt = quint64;
+    std::optional<Attempt> beginAuthentication();
+    bool isCurrentAttempt(Attempt attempt) const;
+    bool completeAuthentication(Attempt attempt, const QString& displayName);
+    void failAuthentication(Attempt attempt);
     virtual void clearSession() = 0;
 
 private:
@@ -44,7 +48,8 @@ private:
     State currentState = State::SignedOut;
     QString name;
     QDialog* loginDialog = nullptr;
-    bool authenticating = false;
+    Attempt lastAttempt = 0;
+    std::optional<Attempt> activeAttempt;
     bool clearing = false;
 };
 

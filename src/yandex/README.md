@@ -260,7 +260,7 @@ public:
     explicit Library(ApiClient* api, QObject* parent = nullptr);
     ApiClient* api() const;
 
-    void connectAccount(TCallback<Account> callback);   // for the client's current token
+    void connectAccount(TCallback<Account> callback, std::function<bool()> isCurrent = {});
     void logout();
     bool isLoggedIn() const;
     const Account& account() const;
@@ -359,7 +359,9 @@ Q_SIGNALS:
 - A user-scoped call before `connectAccount` has succeeded requests `/users//…` and fails.
 - A failed `connectAccount` keeps the previous account in the library. The account controller
   clears the rejected session. Logout or a newer `connectAccount` supersedes an outstanding
-  profile request. Its late reply is discarded before publishing the profile or calling back.
+  profile request. The optional validity check lets the account controller invalidate a request
+  before its replacement is dispatched. Invalid replies are discarded before publishing the
+  profile or calling back.
 - Embedded tracks are all or nothing: one item without a title makes the library fetch every id
   again, and an item shaped `{"track": {…}}` without a top-level `id` adds an empty id to that
   request.

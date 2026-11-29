@@ -37,6 +37,7 @@ struct MockResponse {
     bool closeWithoutReply = false;
     // Takes the send callback so a test can release this response at a known point.
     std::function<void(std::function<void()>)> defer{};
+    QHash<QByteArray, QByteArray> headers{};
 };
 
 class MockHttpServer : public QObject {

@@ -49,28 +49,42 @@ void YandexAccount::clearSession() {
 }
 
 bool YandexAccount::applyToken(const QString& token, bool save) {
-    if (!beginAuthentication()) {
+    const auto attempt = beginAuthentication();
+    if (!attempt) {
+        return false;
+    }
+    const QPointer<YandexAccount> self(this);
+    const auto isCurrent = [self, attempt = *attempt] { return self && self->isCurrentAttempt(attempt); };
+    Q_EMIT statusText(tr("Connecting to Yandex Music…"));
+    if (!isCurrent()) {
         return false;
     }
     parts.api->setToken(token);
-    Q_EMIT statusText(tr("Connecting to Yandex Music…"));
-    const QPointer<YandexAccount> self(this);
-    parts.library->connectAccount([self, token, save](const Yandex::Account& account, const QString& error) {
-        if (!self) {
-            return;
-        }
-        if (!error.isEmpty()) {
-            self->parts.library->logout();
-            Q_EMIT self->statusText(tr("Login failed: %1").arg(error));
-            self->failAuthentication();
-            return;
-        }
-        if (save) {
-            Yandex::SaveToken(self->files.own, token);
-        }
-        Q_EMIT self->statusText(tr("Hello, %1!").arg(account.displayName));
-        self->completeAuthentication(account.displayName);
-    });
+    parts.library->connectAccount(
+        [self, attempt = *attempt, token, save, isCurrent](const Yandex::Account& account, const QString& error) {
+            if (!isCurrent()) {
+                return;
+            }
+            if (!error.isEmpty()) {
+                self->parts.library->logout();
+                if (isCurrent()) {
+                    Q_EMIT self->statusText(tr("Login failed: %1").arg(error));
+                    if (self) {
+                        self->failAuthentication(attempt);
+                    }
+                }
+                return;
+            }
+            if (save) {
+                Yandex::SaveToken(self->files.own, token);
+            }
+            Q_EMIT self->statusText(tr("Hello, %1!").arg(account.displayName));
+            if (self) {
+                self->completeAuthentication(attempt, account.displayName);
+            }
+        },
+        isCurrent
+    );
     return true;
 }
 

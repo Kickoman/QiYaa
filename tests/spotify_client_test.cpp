@@ -423,6 +423,61 @@ private Q_SLOTS:
         QVERIFY(!stack.http.last(request.path));
     }
 
+    void oldWebRequestsCannotCrossSignOut_data() {
+        QTest::addColumn<int>("status");
+        QTest::newRow("late success") << 200;
+        QTest::newRow("late unauthorized") << 401;
+        QTest::newRow("scheduled rate-limit retry") << 429;
+    }
+
+    void oldWebRequestsCannotCrossSignOut() {
+        QFETCH(int, status);
+        Stack stack;
+        QVERIFY(stack.loginStored());
+        const QString path = QStringLiteral("/old");
+        std::function<void()> release;
+        int oldRequests = 0;
+        stack.http.on("GET", path, [&](const MockRequest&) {
+            ++oldRequests;
+            if (oldRequests > 1) {
+                return MockResponse{200, "{}"};
+            }
+            return MockResponse{
+                .status = status,
+                .body = "{}",
+                .defer = [&release](std::function<void()> send) { release = std::move(send); },
+                .headers = {{"Retry-After", "1"}}
+            };
+        });
+        QList<int> oldStatuses;
+        stack.web.spclient(SpotifyClient::WebRequest{.path = path}, [&](const SpotifyClient::WebReply& reply) {
+            oldStatuses << reply.status;
+            QVERIFY(reply.body.isEmpty());
+        });
+        QTRY_VERIFY(release);
+        if (status == 429) {
+            QSignalSpy replies(&stack.network, &QNetworkAccessManager::finished);
+            release();
+            QTRY_COMPARE(replies.size(), 1);
+            QVERIFY(oldStatuses.isEmpty());
+        }
+        stack.session.logout();
+        stack.web.forgetTokens();
+        QVERIFY(stack.loginStored());
+        const QString newPath = QStringLiteral("/new");
+        stack.http.json("GET", newPath, "{}");
+        std::optional<int> newStatus;
+        stack.web.spclient(SpotifyClient::WebRequest{.path = newPath}, [&](const SpotifyClient::WebReply& reply) {
+            newStatus = reply.status;
+        });
+        QTRY_COMPARE(newStatus, std::optional(200));
+        if (status != 429) {
+            release();
+        }
+        QTRY_COMPARE(oldStatuses, QList{401});
+        QCOMPARE(oldRequests, 1);
+    }
+
     void webReportsAFailedRequestOnceWithItsStatus() {
         Stack stack;
         QVERIFY(stack.loginStored());

@@ -203,6 +203,48 @@ private Q_SLOTS:
         QCOMPARE(stack.texts.last(), QStringLiteral("You have logged out of Spotify"));
     }
 
+    void logoutFromConnectingStatusStopsTheSession() {
+        Stack stack;
+        connect(&stack.base, &App::Account::statusText, this, [&](const QString& text) {
+            if (text == QStringLiteral("Connecting to Spotify…")) {
+                stack.base.logout();
+            }
+        });
+        stack.account.loginWithToken(QStringLiteral("cancelled-token"));
+        QCOMPARE(stack.base.state(), State::SignedOut);
+        QTest::qWait(100);
+        QVERIFY(stack.http.requests().isEmpty());
+        QVERIFY(!stack.session.loggedIn());
+        QVERIFY(!stack.account.hasSavedLogin());
+    }
+
+    void aNewLoginFromConnectingStatusReplacesTheOriginalSession() {
+        Stack stack;
+        bool replacing = false;
+        using Way = App::SpotifyAccount::Way;
+        QSignalSpy ways(&stack.account, &App::SpotifyAccount::loggedInWith);
+        connect(&stack.base, &App::Account::statusText, this, [&](const QString& text) {
+            if (!replacing && text == QStringLiteral("Connecting to Spotify…")) {
+                replacing = true;
+                stack.account.loginWithToken(QStringLiteral("second-token"), Way::Browser);
+            }
+        });
+        stack.account.loginWithToken(QStringLiteral("first-token"));
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QCOMPARE(stack.http.requests().size(), 1);
+        QCOMPARE(ways.size(), 1);
+        QCOMPARE(ways.first().at(0).value<Way>(), Way::Browser);
+        for (const auto& packet : stack.accessPoint.packets) {
+            if (packet.command == 0xab) {
+                const auto credentials = Tests::FieldOf(packet.payload, 10);
+                const auto token = Tests::FieldOf(credentials, 30);
+                QCOMPARE(Tests::TextOf(token), std::string("second-token"));
+                return;
+            }
+        }
+        QFAIL("the fake access point did not receive a login");
+    }
+
     void aDroppedConnectionKeepsTheSignedInAccount() {  // SPOT-18
         Stack stack;
         QSignalSpy ways(&stack.account, &App::SpotifyAccount::loggedInWith);

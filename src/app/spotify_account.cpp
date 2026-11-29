@@ -26,10 +26,15 @@ bool SpotifyAccount::restore() {
         return false;
     }
     const std::optional<SpotifyProtocol::Credentials> credentials = SpotifyClient::LoadCredentials(file);
-    if (!credentials || !beginAuthentication()) {
+    if (!credentials) {
+        return false;
+    }
+    const auto attempt = beginAuthentication();
+    if (!attempt) {
         return false;
     }
     savedData = credentials->data;
+    sessionAttempt = attempt;
     parts.session->login(*credentials);
     return true;
 }
@@ -45,12 +50,17 @@ void SpotifyAccount::login() {
 }
 
 void SpotifyAccount::loginWithToken(const QString& accessToken, Way way) {
-    if (!beginAuthentication()) {
+    const auto attempt = beginAuthentication();
+    if (!attempt) {
+        return;
+    }
+    Q_EMIT statusText(tr("Connecting to Spotify…"));
+    if (!isCurrentAttempt(*attempt)) {
         return;
     }
     savedData.clear();
     pendingWay = way;
-    Q_EMIT statusText(tr("Connecting to Spotify…"));
+    sessionAttempt = attempt;
     parts.session->login(SpotifyProtocol::Credentials::FromAccessToken(accessToken.toStdString()));
 }
 
@@ -61,10 +71,11 @@ void SpotifyAccount::clearSession() {
 }
 
 void SpotifyAccount::resetSession() {
-    parts.session->logout();
-    parts.web->forgetTokens();
+    sessionAttempt.reset();
     savedData.clear();
     pendingWay.reset();
+    parts.session->logout();
+    parts.web->forgetTokens();
 }
 
 bool SpotifyAccount::hasSavedLogin() const {
@@ -72,7 +83,8 @@ bool SpotifyAccount::hasSavedLogin() const {
 }
 
 void SpotifyAccount::onLoggedInChanged(bool loggedIn) {
-    if (!loggedIn || state() == State::SignedOut) {
+    const auto attempt = sessionAttempt;
+    if (!loggedIn || !attempt || !isCurrentAttempt(*attempt)) {
         return;
     }
     const SpotifyProtocol::Credentials& credentials = parts.session->credentials();
@@ -86,14 +98,16 @@ void SpotifyAccount::onLoggedInChanged(bool loggedIn) {
     const QString username = parts.session->username();
     const std::optional<Way> way = std::exchange(pendingWay, std::nullopt);
     Q_EMIT statusText(tr("Logged in to Spotify as %1").arg(username));
-    completeAuthentication(username);
-    if (way) {
+    if (completeAuthentication(*attempt, username) && way) {
         Q_EMIT loggedInWith(*way);
     }
 }
 
 void SpotifyAccount::onRefused(int code, const QString& description) {
-    resetSession();
+    const auto attempt = sessionAttempt;
+    if (!attempt || !isCurrentAttempt(*attempt)) {
+        return;
+    }
     Refusal refusal = Refusal::Other;
     QString text;
     switch (static_cast<SpotifyProtocol::LoginError>(code)) {
@@ -110,8 +124,11 @@ void SpotifyAccount::onRefused(int code, const QString& description) {
             text = tr("Spotify refused the login: %1").arg(description.isEmpty() ? QString::number(code) : description);
             break;
     }
-    Q_EMIT statusText(text);
-    failAuthentication();
+    resetSession();
+    if (isCurrentAttempt(*attempt)) {
+        Q_EMIT statusText(text);
+        failAuthentication(*attempt);
+    }
     Q_EMIT refused(refusal);
 }
 

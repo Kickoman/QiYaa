@@ -342,7 +342,8 @@ The shared Qt contract exposes `restore()`, `login()`, `logout()`, `state()` and
 
 One manual dialog can run per account. A confirmed token replaces any pending authentication.
 Closing the dialog leaves existing authentication in progress, or returns the account to
-`SignedOut` if the dialog was the only attempt.
+`SignedOut` if the dialog was the only attempt. A failed background attempt still emits
+`loginFailed()` while an open dialog keeps the account in `SigningIn`.
 
 Explicit logout from `SignedIn` emits `loggingOut()` with the session still available, clears
 the provider session and saved data, publishes `SignedOut` with an empty name, then emits

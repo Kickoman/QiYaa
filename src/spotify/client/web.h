@@ -68,8 +68,9 @@ private:
     void fetchClientToken(const QByteArray& body, int round);
     void fetchBearer(const QByteArray& requestBody, int round);
     void finishTokens(const WebReply* failure);
-    void send(const WebRequest& request, bool onPathfinder, TReply done, bool retried);
+    void send(const WebRequest& request, bool onPathfinder, TReply done, quint64 generation, bool retried);
     QNetworkReply* post(const QNetworkRequest& request, const QByteArray& body);
+    static WebReply signedOutReply();
     static WebReply ReplyOf(QNetworkReply* reply);
     void reportFailed(const WebReply& reply);
 
@@ -84,7 +85,7 @@ private:
     qint64 bearerUntilMs = 0;
     QList<TReady> waiting;
     bool fetching = false;
-    quint64 tokenRequest = 0;
+    quint64 sessionGeneration = 0;
 };
 
 }  // namespace SpotifyClient
