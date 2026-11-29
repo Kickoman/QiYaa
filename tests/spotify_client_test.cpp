@@ -30,6 +30,7 @@
 #include <QUrlQuery>
 
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -387,6 +388,94 @@ private Q_SLOTS:
             clientTokens += recorded.path == QLatin1String("/v1/clienttoken") ? 1 : 0;
         }
         QCOMPARE(clientTokens, 1);
+    }
+
+    void forgettingWebTokensInvalidatesAnUnfinishedBearerFetch() {
+        Stack stack;
+        QVERIFY(stack.loginStored());
+        std::function<void()> release;
+        stack.http.on("POST", QStringLiteral("/v3/login"), [&release](const MockRequest&) {
+            ProtoWriter ok;
+            ok.string(1, "owner").string(2, "old-bearer").varint(4, 3600);
+            ProtoWriter reply;
+            reply.message(1, ok);
+            return MockResponse{
+                .body = Bytes(reply.data()),
+                .defer = [&release](std::function<void()> send) { release = std::move(send); }
+            };
+        });
+        const SpotifyClient::WebRequest request{.path = QStringLiteral("/thing")};
+        QList<int> statuses;
+        const auto done = [&](const SpotifyClient::WebReply& reply) { statuses << reply.status; };
+        stack.web.spclient(request, done);
+        QTRY_VERIFY(release);
+        stack.session.logout();
+        stack.web.forgetTokens();
+        QCOMPARE(statuses, QList{401});
+
+        QSignalSpy replies(&stack.network, &QNetworkAccessManager::finished);
+        release();
+        QTRY_COMPARE(replies.size(), 1);
+        stack.http.json("GET", request.path, "{}");
+        stack.web.spclient(request, done);
+        QTRY_COMPARE(statuses.size(), 2);
+        QCOMPARE(statuses.last(), 401);
+        QVERIFY(!stack.http.last(request.path));
+    }
+
+    void oldWebRequestsCannotCrossSignOut_data() {
+        QTest::addColumn<int>("status");
+        QTest::newRow("late success") << 200;
+        QTest::newRow("late unauthorized") << 401;
+        QTest::newRow("scheduled rate-limit retry") << 429;
+    }
+
+    void oldWebRequestsCannotCrossSignOut() {
+        QFETCH(int, status);
+        Stack stack;
+        QVERIFY(stack.loginStored());
+        const QString path = QStringLiteral("/old");
+        std::function<void()> release;
+        int oldRequests = 0;
+        stack.http.on("GET", path, [&](const MockRequest&) {
+            ++oldRequests;
+            if (oldRequests > 1) {
+                return MockResponse{200, "{}"};
+            }
+            return MockResponse{
+                .status = status,
+                .body = "{}",
+                .defer = [&release](std::function<void()> send) { release = std::move(send); },
+                .headers = {{"Retry-After", "1"}}
+            };
+        });
+        QList<int> oldStatuses;
+        stack.web.spclient(SpotifyClient::WebRequest{.path = path}, [&](const SpotifyClient::WebReply& reply) {
+            oldStatuses << reply.status;
+            QVERIFY(reply.body.isEmpty());
+        });
+        QTRY_VERIFY(release);
+        if (status == 429) {
+            QSignalSpy replies(&stack.network, &QNetworkAccessManager::finished);
+            release();
+            QTRY_COMPARE(replies.size(), 1);
+            QVERIFY(oldStatuses.isEmpty());
+        }
+        stack.session.logout();
+        stack.web.forgetTokens();
+        QVERIFY(stack.loginStored());
+        const QString newPath = QStringLiteral("/new");
+        stack.http.json("GET", newPath, "{}");
+        std::optional<int> newStatus;
+        stack.web.spclient(SpotifyClient::WebRequest{.path = newPath}, [&](const SpotifyClient::WebReply& reply) {
+            newStatus = reply.status;
+        });
+        QTRY_COMPARE(newStatus, std::optional(200));
+        if (status != 429) {
+            release();
+        }
+        QTRY_COMPARE(oldStatuses, QList{401});
+        QCOMPARE(oldRequests, 1);
     }
 
     void webReportsAFailedRequestOnceWithItsStatus() {

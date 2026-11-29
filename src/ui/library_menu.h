@@ -25,8 +25,14 @@ class Catalog;
 
 namespace Ui {
 
+struct AccountMenuState {
+    bool signedIn = false;
+    QString displayName;
+};
+
 void AddLibraryActions(
     QMenu* menu,
+    const AccountMenuState& state,
     Yandex::Library* library,
     YandexSource::Catalog* catalog,
     std::function<void()> searchRequested,
@@ -42,14 +48,9 @@ void AddTrackActions(
     const Core::Track* track
 );
 
-struct SpotifyMenuState {
-    bool loggedIn = false;
-    QString username;
-};
-
 void AddSpotifyActions(
     QMenu* menu,
-    const SpotifyMenuState& state,
+    const AccountMenuState& state,
     SpotifySource::Catalog* catalog,
     std::function<void()> searchRequested,
     std::function<void()> loginRequested,

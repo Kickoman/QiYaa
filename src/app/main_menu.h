@@ -47,7 +47,6 @@ namespace App {
 class Account;
 class JamBridge;
 class Settings;
-class SpotifyAccount;
 class TelemetryBridge;
 class WindowSet;
 
@@ -67,7 +66,7 @@ public:
         Settings* settings = nullptr;
         WindowSet* windows = nullptr;
         Account* account = nullptr;
-        SpotifyAccount* spotify = nullptr;
+        Account* spotify = nullptr;
         SpotifySource::Catalog* spotifyCatalog = nullptr;
         JamBridge* jam = nullptr;
         TelemetryBridge* telemetry = nullptr;

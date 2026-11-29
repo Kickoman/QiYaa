@@ -3,7 +3,6 @@
 #include "app/account.h"
 #include "app/jam_bridge.h"
 #include "app/settings.h"
-#include "app/spotify_account.h"
 #include "app/telemetry_bridge.h"
 #include "app/window_set.h"
 #include "audio/audio_engine.h"
@@ -128,6 +127,7 @@ void MainMenu::addSourceMenus(QMenu* menu, const Core::Track* track) {
     yandex->setObjectName(QStringLiteral("yandexMenu"));
     Ui::AddLibraryActions(
         yandex,
+        {parts.account->state() == Account::State::SignedIn, parts.account->displayName()},
         parts.library,
         parts.catalog,
         [this] { openSearch(0); },
@@ -136,14 +136,13 @@ void MainMenu::addSourceMenus(QMenu* menu, const Core::Track* track) {
     );
     QMenu* spotify = menu->addMenu(tr("Spotify"));
     spotify->setObjectName(QStringLiteral("spotifyMenu"));
-    const Ui::SpotifyMenuState state{parts.spotify->loggedIn(), parts.spotify->username()};
     Ui::AddSpotifyActions(
         spotify,
-        state,
+        {parts.spotify->state() == Account::State::SignedIn, parts.spotify->displayName()},
         parts.spotifyCatalog,
         [this] { openSearch(1); },
-        [this] { QTimer::singleShot(0, parts.spotify, &SpotifyAccount::login); },
-        [this] { QTimer::singleShot(0, parts.spotify, &SpotifyAccount::logout); }
+        [this] { QTimer::singleShot(0, parts.spotify, &Account::login); },
+        [this] { QTimer::singleShot(0, parts.spotify, &Account::logout); }
     );
     menu->addSeparator();
     Ui::AddTrackActions(menu, parts.catalog, parts.spotifyCatalog, parts.sources, track);

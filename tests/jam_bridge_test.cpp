@@ -1,7 +1,7 @@
-#include "app/account.h"
 #include "app/jam_bridge.h"
 #include "app/settings.h"
 #include "app/window_set.h"
+#include "app/yandex_account.h"
 #include "audio/audio_engine.h"
 #include "core/jam_mode.h"
 #include "core/player.h"
@@ -63,7 +63,7 @@ private:
         Ui::SearchWindow search;
         App::Settings settings;
         App::WindowSet windows;
-        App::Account account;
+        App::YandexAccount account;
         App::JamBridge bridge;
         QStringList texts;
 
@@ -80,8 +80,8 @@ private:
             , settings(directory.filePath(QStringLiteral("settings.ini")))
             , windows(&settings, &mainWindow, App::WindowSet::Spec{.group = QStringLiteral("mainWindow")})
             , account(
-                  App::Account::Parts{api, library, nullptr, nullptr},
-                  App::Account::TokenFiles{directory.filePath(QStringLiteral("token")), {}, directory.path()}
+                  App::YandexAccount::Parts{api, library, nullptr, nullptr},
+                  App::YandexAccount::TokenFiles{directory.filePath(QStringLiteral("token")), {}, directory.path()}
               )
             , bridge(App::JamBridge::Parts{
                   &host,

@@ -2,50 +2,55 @@
 
 #include <QObject>
 #include <QString>
-#include <QStringList>
 
-class QNetworkAccessManager;
-class QWidget;
+#include <optional>
 
-namespace Yandex {
-class ApiClient;
-class Library;
-}  // namespace Yandex
+class QDialog;
 
 namespace App {
 
 class Account : public QObject {
     Q_OBJECT
 public:
-    struct TokenFiles {
-        QString own;
-        QStringList imported;
-        QString ownDirectory;
-    };
+    enum class State { SignedOut, SigningIn, SignedIn };
+    Q_ENUM(State)
 
-    struct Parts {
-        Yandex::ApiClient* api = nullptr;
-        Yandex::Library* library = nullptr;
-        QNetworkAccessManager* network = nullptr;
-        QWidget* dialogParent = nullptr;
-    };
-
-    Account(const Parts& parts, TokenFiles files, QObject* parent = nullptr);
-
-    void start();
-    void login();
+    virtual bool restore() = 0;
+    virtual void login() = 0;
     void logout();
-    void applyToken(const QString& token, bool save);
+
+    State state() const { return currentState; }
+    QString displayName() const { return name; }
 
 Q_SIGNALS:
-    void statusText(const QString& text);
-    void connected(const QString& displayName);
-    void failed();
+    void stateChanged(State state);
     void loggingOut();
+    void loggedOut();
+    void loginFailed();
+    void statusText(const QString& text);
+
+protected:
+    explicit Account(QObject* parent);
+
+    bool canRestore() const;
+    bool canOpenLoginDialog() const;
+    bool runLoginDialog(QDialog& dialog);
+    using Attempt = quint64;
+    std::optional<Attempt> beginAuthentication();
+    bool isCurrentAttempt(Attempt attempt) const;
+    bool completeAuthentication(Attempt attempt, const QString& displayName);
+    void failAuthentication(Attempt attempt);
+    virtual void clearSession() = 0;
 
 private:
-    Parts parts;
-    TokenFiles files;
+    void setState(State state);
+
+    State currentState = State::SignedOut;
+    QString name;
+    QDialog* loginDialog = nullptr;
+    Attempt lastAttempt = 0;
+    std::optional<Attempt> activeAttempt;
+    bool clearing = false;
 };
 
 }  // namespace App

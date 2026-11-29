@@ -97,6 +97,11 @@ through `report`), `Content` for an answer that cannot be read, `QueryOutdated` 
 refused every hash. A network failure is not reported. `report(problem, status)` lets the callers
 that read the answers (`FileDownload`, `SpotifySource::Library`) say the same.
 
+`Web::forgetTokens()` clears cached tokens and invalidates unfinished token fetches. Requests
+waiting for those tokens complete with an account failure. Outstanding API requests and
+scheduled retries from the cleared session also complete with an account failure when
+their response or timer arrives.
+
 ## `FileDownload`
 
 1. `prepare()`: extended-metadata `TRACK_V4`, the Ogg Vorbis file for the preferred bitrate (SPOT-13,

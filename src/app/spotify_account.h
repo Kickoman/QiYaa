@@ -1,9 +1,7 @@
 #pragma once
 
+#include "app/account.h"
 #include "spotify/client/endpoints.h"
-
-#include <QObject>
-#include <QString>
 
 #include <cstdint>
 #include <optional>
@@ -19,7 +17,7 @@ class Web;
 
 namespace App {
 
-class SpotifyAccount : public QObject {
+class SpotifyAccount : public Account {
     Q_OBJECT
 public:
     struct Parts {
@@ -35,32 +33,26 @@ public:
 
     SpotifyAccount(const Parts& parts, QString credentialsFile, QObject* parent = nullptr);
 
-    void start();
-    void login();
+    bool restore() override;
+    void login() override;
     void loginWithToken(const QString& accessToken, Way way = Way::Code);
-    void logout();
-
-    bool loggedIn() const;
     bool hasSavedLogin() const;
-    QString username() const;
 
 Q_SIGNALS:
-    void statusText(const QString& text);
-    void connected(const QString& username);
     void loggedInWith(App::SpotifyAccount::Way way);
-    void loggingOut();
-    void loggedOut();
     void refused(App::SpotifyAccount::Refusal refusal);
 
 private:
+    void clearSession() override;
+    void resetSession();
     void onLoggedInChanged(bool loggedIn);
     void onRefused(int code, const QString& description);
 
     Parts parts;
     QString file;
     std::vector<std::uint8_t> savedData;
-    bool greeted = false;
     std::optional<Way> pendingWay;
+    std::optional<Attempt> sessionAttempt;
 };
 
 }  // namespace App

@@ -10,7 +10,8 @@ controllers':
 - `App::Settings` keeps `settings.ini`: every key and its default, once;
 - `App::WindowSet` places, shows, minimises and scales the windows, one `Spec` each;
 - `App::MainMenu` builds the context menus and the keyboard shortcuts;
-- `App::Account` finds and saves the Yandex token, logs in and out;
+- `App::Account` defines the shared sign-in and sign-out lifecycle;
+- `App::YandexAccount` finds and saves the Yandex token;
 - `App::SpotifyAccount` keeps the Spotify login: the saved credentials, the login dialog, logout;
 - `App::JamBridge` gives the jam its words and questions (in a jam build);
 - `App::TelemetryBridge` is all of the telemetry (in a telemetry build);
@@ -27,7 +28,8 @@ MPRIS, SMTC and macOS MediaPlayer in [src/integrations](../integrations/README.m
 | File | Contains |
 |---|---|
 | `application.h/.cpp` | `App::Application` and its `Options`: ownership, wiring, skins, the language, saving, quit |
-| `account.h/.cpp` | `App::Account`: the token at the start, login and logout, the likes after a login |
+| `account.h/.cpp` | `App::Account`: the shared account state and lifecycle |
+| `yandex_account.h/.cpp` | `App::YandexAccount`: the Yandex token, login dialog and session |
 | `spotify_account.h/.cpp` | `App::SpotifyAccount`: the saved Spotify credentials at the start, the login dialog, logout, the status texts |
 | `jam_bridge.h`, `jam_bridge.cpp`, `jam_off.cpp` | `App::JamBridge`: the jam's words and questions in the app (statuses, "Continue the jam?", the Jam submenu, the server settings); `jam_off.cpp` in a build without the jam |
 | `main_menu.h/.cpp` | `App::MainMenu` and `App::TransportKey`: the context menus and the keyboard shortcuts |
@@ -43,7 +45,7 @@ MPRIS, SMTC and macOS MediaPlayer in [src/integrations](../integrations/README.m
 ## Dependencies
 
 `qiyaa_app` is built from `account.*`, `application.*`, `main_menu.*`, `network_watch.*`,
-`offline_sources.*`, `paths.*`, `settings.*`, `spotify_account.*`, `translations.*`, `window_set.*`, the headers
+`offline_sources.*`, `paths.*`, `settings.*`, `spotify_account.*`, `translations.*`, `window_set.*`, `yandex_account.*`, the headers
 `jam_bridge.h` and `telemetry_bridge.h`, and one of each pair `jam_bridge.cpp`/`jam_off.cpp` and
 `telemetry_bridge.cpp`/`telemetry_off.cpp`, as the build has the jam and telemetry or not:
 
@@ -136,7 +138,7 @@ public:
     Jam::HostSession* jamHost() const;                 // null without QIYAA_HAVE_JAM
 
     WindowSet* windows() const;                        // places, shows, scales the windows (below)
-    Account* account() const;                          // login and logout (below)
+    YandexAccount* account() const;                          // login and logout (below)
     SpotifyAccount* spotify() const;                   // the Spotify login (below)
     SpotifyClient::Session* spotifySession();          // the access point session, one per app
     SpotifyClient::Web* spotifyApi();                  // Spotify's HTTP requests and their tokens
@@ -226,11 +228,11 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
    `settingsFile` keep it in their own folder; `NetworkWatch::back` reconnects it, HOST-26) and the
    jam window (`Ui::JamWindow`, `jamWindow` in the `WindowSet`). Then, in every build, the
    `JamBridge` (below), whose `statusText` goes to the marquee. It is done here, before
-   `WindowSet::restore()`, which takes the jam window in. The `Account` and the `SpotifyAccount`
+   `WindowSet::restore()`, which takes the jam window in. The `YandexAccount` and the `SpotifyAccount`
    (below) are created here too, both with their `statusText` on the marquee. The Spotify
    credentials file is `SpotifyCredentialsFile()`, or `<temp dir>/spotify-credentials` when
    `readOnlySettings`. The Spotify catalogue's `setLoggedIn` follows the account: true on
-   `connected`, false on `loggedOut` and `refused`, `loggedIn()` at the start. Then the search
+   `SignedIn` and false on `SignedOut`. Then the search
    window (`Ui::SearchWindow`, `search` in the `WindowSet`, Ctrl+F, menu text "Search"), with the
    tabs Yandex Music and Spotify on their catalogues; its `loginRequested(tab)` posts that
    account's `login()`.
@@ -258,8 +260,9 @@ exist. The `Mpris`/`Smtc`/`MacMediaControls` object dies before the `MediaContro
     `saveState()` and `quit()`.
 
 **`start()`** shows the windows (`WindowSet::showAtStart()`). Unless `offline`, it then asks about a
-stored jam (`JamBridge::offerStored()`), looks for a token (`Account::start()`) and for the saved
-Spotify credentials (`SpotifyAccount::start()`).
+stored jam (`JamBridge::offerStored()`) and asks both accounts to restore. If Yandex has no token,
+it shows `Log in: right click → Log in` and posts the Yandex login dialog. Spotify without saved
+credentials waits for manual login.
 
 **`saveState()`** always writes the engine's `volume` and `balance` along with `vis/mode`,
 `time/remaining` and `equalizer/auto`, then the positions (`WindowSet::savePositions()`, below). It runs on the
@@ -332,95 +335,39 @@ bundled skin, or the path picked in the file dialog.
 
 ## `account.h/.cpp` — `App::Account`
 
-```cpp
-class Account : public QObject {
-public:
-    struct TokenFiles { QString own; QStringList imported; QString ownDirectory; };
-    struct Parts { Yandex::ApiClient* api; Yandex::Library* library;
-                   QNetworkAccessManager* network; QWidget* dialogParent; };
-    Account(const Parts& parts, TokenFiles files, QObject* parent = nullptr);
-    void start();                                      // the token, or the login dialog
-    void login();                                      // modal dialog
-    void logout();
-    void applyToken(const QString& token, bool save);
-Q_SIGNALS:
-    void statusText(const QString& text);              // for the marquee
-    void connected(const QString& displayName);
-    void failed();                                     // the account did not connect
-    void loggingOut();                                 // before anything is cleared
-};
-```
+The shared Qt contract exposes `restore()`, `login()`, `logout()`, `state()` and `displayName()`.
+`restore()` returns true when an attempt starts with saved data. The result arrives via
+`stateChanged(State)` and, on terminal failure after clearing the session, `loginFailed()`.
+`SignedIn` has the confirmed display name. `statusText(QString)` supplies the marquee.
 
-`Application` gives it `TokenFile()`, `YaampTokenFiles()` and `ConfigDirectory()`; a test gives it
-files of its own, so nothing here touches the real token.
+One manual dialog can run per account. A confirmed token replaces any pending authentication.
+Closing the dialog leaves existing authentication in progress, or returns the account to
+`SignedOut` if the dialog was the only attempt. A failed background attempt still emits
+`loginFailed()` while an open dialog keeps the account in `SigningIn`.
 
-`start()` calls `Yandex::FindToken(own, imported)`, which tries `$QIYAA_TOKEN`, then QiYaa's own
-token file, then the old Yaamp `token.json` files. The order, the accepted token formats and the
-rule that an empty own file means "logged out" are in [src/yandex](../yandex/README.md).
+Explicit logout from `SignedIn` emits `loggingOut()` with the session still available, clears
+the provider session and saved data, publishes `SignedOut` with an empty name, then emits
+`loggedOut()`. Logout during `SigningIn` cancels the attempt, clears its data and publishes
+`SignedOut`. The logout signals are reserved for ending an established session.
 
-- No token: `statusText` `Log in: right click → Log in`, and `login()` is queued, so it runs once
-  the event loop starts.
-- A token: logs `Using Yandex token from <origin>` and calls `applyToken(token, save)`. `save` is
-  true only when the origin is neither under `ownDirectory` nor the environment variable (an
-  origin starting with `environment`), so a token imported from Yaamp is copied into QiYaa's own
-  token file once the account connects.
+## `yandex_account.h/.cpp` — `App::YandexAccount`
 
-`applyToken(token, save)` sets the token on `ApiClient`, says `Connecting to Yandex Music…` and
-calls `Library::connectAccount`. On error it says `Login failed: <error>` and emits `failed`. On
-success it calls `Yandex::SaveToken(own, token)` if `save`, says `Hello, <displayName>!`, emits
-`connected`.
-
-`login()` runs `Ui::LoginDialog` modally (`exec()`, a nested event loop) and, on accept, calls
-`applyToken(dialog.token(), true)`. `logout()` emits `loggingOut` before clearing the session
-and the token.
-
-**Traps:**
-- `applyToken` leaves a rejected token set on `ApiClient`; the library just stays logged out. The
-  result of `Yandex::SaveToken` is ignored.
-- Tests: `tests/account_test.cpp`.
+Uses `Yandex::FindToken` to restore from `QIYAA_TOKEN`, QiYaa's own file or a Yaamp file.
+A token from Yaamp or the manual dialog is saved after the profile is confirmed. A terminal
+failure clears the in-memory token and profile. Explicit logout empties QiYaa's file so the
+next restore skips Yaamp. The file format and lookup order are in [src/yandex](../yandex/README.md).
 
 ## `spotify_account.h/.cpp` — `App::SpotifyAccount`
 
-```cpp
-class SpotifyAccount : public QObject {
-public:
-    struct Parts { SpotifyClient::Session* session; SpotifyClient::Web* web; QNetworkAccessManager* network;
-                   QWidget* dialogParent; SpotifyClient::Endpoints endpoints; };
-    SpotifyAccount(const Parts& parts, QString credentialsFile, QObject* parent = nullptr);
-    void start();                                      // the saved credentials, if any
-    void login();                                      // modal dialog
-    void loginWithToken(const QString& accessToken, Way way = Way::Code);
-    void logout();
-    bool loggedIn() const;
-    bool hasSavedLogin() const;                        // the credentials file holds a login
-    QString username() const;                          // Spotify's canonical username
-Q_SIGNALS:
-    void statusText(const QString& text);              // for the marquee
-    void connected(const QString& username);           // once per login, not per reconnect
-    void loggedInWith(App::SpotifyAccount::Way way);   // after a dialog's login: Code or Browser
-    void loggedOut();
-    void refused(App::SpotifyAccount::Refusal refusal);    // Expired, PremiumRequired, Other
-};
-```
+Uses `SpotifyClient::Session` and `Web` for SPOT-01 through SPOT-06. Saves the access point's
+reusable credentials, including refreshes on reconnect. The access token from the dialog is
+used for authentication only. A temporary access point disconnect keeps the confirmed
+`SignedIn` state and display name. On terminal refusal the account clears the session and
+Web tokens. Bad credentials and explicit logout delete the file.
 
-The Spotify login of [spec/player/spotify.md](../../spec/player/spotify.md#account) on top of
-`SpotifyClient::Session` ([src/spotify/client](../spotify/client/README.md)). `Application` gives
-it `SpotifyCredentialsFile()`; a test gives it a file of its own.
-
-- `start()` (SPOT-04): with saved credentials, logs in with them; without, does nothing and says
-  nothing. The Yandex account's "Log in" prompt is not repeated for Spotify.
-- `login()` runs `Ui::SpotifyLoginDialog` modally; its token goes to `loginWithToken()`, which
-  says `Connecting to Spotify…` and logs in with `Credentials::FromAccessToken` (SPOT-01, SPOT-02).
-- A login that works (SPOT-03) saves the session's reusable credentials whenever they differ from
-  the saved ones (the access point may send new ones after a reconnect), says `Logged in to Spotify
-  as <username>` and emits `connected`. The token itself is never written.
-- A refused login: `BadCredentials` deletes the file and says `The Spotify login has expired: log
-  in again` (SPOT-04); `PremiumAccountRequired` says `Spotify Premium is needed to play` (SPOT-05);
-  any other code says `Spotify refused the login: <description or code>`. A network failure is the
-  session's: it reconnects and keeps the file.
-- `logout()` (SPOT-06) closes the session, forgets the web tokens, deletes the file and says `You
-  have logged out of Spotify`. It does not touch the play queue.
-- Tests: `tests/spotify_account_test.cpp`.
+`hasSavedLogin()` checks the credentials file. Telemetry uses `loggedInWith(Way)` for each
+successful manual login and `refused(Refusal)` for the reason. Restore and reconnect do not
+emit `loggedInWith`.
 
 ## `jam_bridge.h/.cpp` — `App::JamBridge`
 
@@ -497,7 +444,7 @@ public:
                    YandexSource::Catalog* catalog; LocalSource::Catalog* local;
                    Core::SourceRegistry* sources; Core::LyricsFinder* lyrics;
                    Settings* settings; WindowSet* windows; Account* account;
-                   SpotifyAccount* spotify; SpotifySource::Catalog* spotifyCatalog;
+                   Account* spotify; SpotifySource::Catalog* spotifyCatalog;
                    JamBridge* jam;
                    TelemetryBridge* telemetry; const Translations* translations;
                    Ui::MainWindow* mainWindow; Ui::PlaylistWindow* playlistWindow;
@@ -534,8 +481,8 @@ The sources menu starts with "Open files…" (`openLocalFiles`) and "Open folder
   Music…" while logged out (`Account::login()`), else the library, "Search…" and, last, "Log out
   (<displayName>)" (`Account::logout()`);
 - "Spotify" (`spotifyMenu`): `Ui::AddSpotifyActions`, "Log in to Spotify…" while logged out
-  (`SpotifyAccount::login()`), else the Spotify picks, "Search…" and, last, "Log out (<username>)"
-  (`SpotifyAccount::logout()`);
+  (`Account::login()`), else the Spotify picks, "Search…" and, last, "Log out (<displayName>)"
+  (`Account::logout()`);
 - "Search…" in either opens the search window on that source's tab, on the next turn of the event
   loop: shown (`WindowSet::setVisible`), its field focused and the window activated;
 - a separator, then the track's items at the root (`Ui::AddTrackActions`): Like or "Remove from
@@ -667,7 +614,7 @@ dropped.
 | `error playback/<kind>` | `Core::Player::failed` |
 | `error audio/device`, `audio/undecodable`, `audio/init` | `AudioEngine::errorOccurred`, `streamUndecodable`, a failed `init()` (`Config::audioFailed`, at `start()`) |
 | `error api/<kind>` (+ `httpStatus`) | `Yandex::ApiClient::requestFailed` |
-| `error login/failed`, `skin/load` | `Account::failed`, `Application::skinFailed` |
+| `error login/failed`, `skin/load` | `Account::loginFailed`, `Application::skinFailed` |
 | `error milkdrop/<category>` | `Ui::MilkdropWindow::failed` |
 | `error jam/<reason>`, `jam/gone`, `jam/expired`, `jam/ended-by-server` | `HostSession::refused`, `ended` |
 | `error spotify/login-expired`, `spotify/premium-required` | `SpotifyAccount::refused` (another refusal sends nothing) |
@@ -952,7 +899,7 @@ place.
   failure.
 - On Windows QiYaa's folder is under Local (`%LOCALAPPDATA%`, Qt's choice), while Yaamp's is under
   Roaming (`%APPDATA%`); on macOS it is `Preferences`, not `Application Support`.
-- The "imported" test in `Account::start()` is a string-prefix test against `ConfigDirectory()`. If
+- The "imported" test in `YandexAccount::restore()` is a string-prefix test against `ConfigDirectory()`. If
   `TokenFile()` ever moves out of `ConfigDirectory()`, QiYaa's own token counts as imported and is
   saved again at every start.
 - On case-insensitive file systems (Windows, macOS by default) `Yaamp` and `yaamp` are the same

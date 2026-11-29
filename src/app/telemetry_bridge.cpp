@@ -219,7 +219,7 @@ TelemetryBridge::TelemetryBridge(const Sources& sources, Config config, QObject*
     connect(sources.application, &Application::skinFailed, this, [telemetry] {
         telemetry->error(QStringLiteral("skin"), QStringLiteral("load"));
     });
-    connect(sources.account, &Account::failed, this, [telemetry] {
+    connect(sources.account, &Account::loginFailed, this, [telemetry] {
         telemetry->error(QStringLiteral("login"), QStringLiteral("failed"));
     });
     connectSpotify(sources);
@@ -258,7 +258,7 @@ void TelemetryBridge::connectSpotify(const Sources& sources) {
         const bool code = way == SpotifyAccount::Way::Code;
         telemetry->feature(area, code ? QStringLiteral("login-code") : QStringLiteral("login-browser"));
     });
-    connect(sources.spotify, &SpotifyAccount::loggedOut, this, [telemetry, area] {
+    connect(sources.spotify, &Account::loggedOut, this, [telemetry, area] {
         telemetry->feature(area, QStringLiteral("logout"));
     });
     connect(sources.spotify, &SpotifyAccount::refused, this, [telemetry, area](SpotifyAccount::Refusal refusal) {

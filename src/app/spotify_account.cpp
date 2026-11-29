@@ -14,66 +14,77 @@
 namespace App {
 
 SpotifyAccount::SpotifyAccount(const Parts& accountParts, QString credentialsFile, QObject* parent)
-    : QObject(parent)
+    : Account(parent)
     , parts(accountParts)
     , file(std::move(credentialsFile)) {
     connect(parts.session, &SpotifyClient::Session::loggedInChanged, this, &SpotifyAccount::onLoggedInChanged);
     connect(parts.session, &SpotifyClient::Session::loginRefused, this, &SpotifyAccount::onRefused);
 }
 
-void SpotifyAccount::start() {
+bool SpotifyAccount::restore() {
+    if (!canRestore()) {
+        return false;
+    }
     const std::optional<SpotifyProtocol::Credentials> credentials = SpotifyClient::LoadCredentials(file);
     if (!credentials) {
-        return;
+        return false;
+    }
+    const auto attempt = beginAuthentication();
+    if (!attempt) {
+        return false;
     }
     savedData = credentials->data;
-    greeted = false;
-    pendingWay.reset();
+    sessionAttempt = attempt;
     parts.session->login(*credentials);
+    return true;
 }
 
 void SpotifyAccount::login() {
-    Ui::SpotifyLoginDialog dialog(parts.network, parts.endpoints, parts.dialogParent);
-    if (dialog.exec() != QDialog::Accepted) {
+    if (!canOpenLoginDialog()) {
         return;
     }
-    loginWithToken(dialog.token(), dialog.way() == Ui::SpotifyLoginDialog::Way::Code ? Way::Code : Way::Browser);
+    Ui::SpotifyLoginDialog dialog(parts.network, parts.endpoints, parts.dialogParent);
+    if (runLoginDialog(dialog)) {
+        loginWithToken(dialog.token(), dialog.way() == Ui::SpotifyLoginDialog::Way::Code ? Way::Code : Way::Browser);
+    }
 }
 
 void SpotifyAccount::loginWithToken(const QString& accessToken, Way way) {
-    savedData.clear();
-    greeted = false;
-    pendingWay = way;
+    const auto attempt = beginAuthentication();
+    if (!attempt) {
+        return;
+    }
     Q_EMIT statusText(tr("Connecting to Spotify…"));
+    if (!isCurrentAttempt(*attempt)) {
+        return;
+    }
+    savedData.clear();
+    pendingWay = way;
+    sessionAttempt = attempt;
     parts.session->login(SpotifyProtocol::Credentials::FromAccessToken(accessToken.toStdString()));
 }
 
-void SpotifyAccount::logout() {
-    Q_EMIT loggingOut();
-    parts.session->logout();
-    parts.web->forgetTokens();
+void SpotifyAccount::clearSession() {
+    resetSession();
     SpotifyClient::ForgetCredentials(file);
-    savedData.clear();
-    greeted = false;
-    pendingWay.reset();
     Q_EMIT statusText(tr("You have logged out of Spotify"));
-    Q_EMIT loggedOut();
 }
 
-bool SpotifyAccount::loggedIn() const {
-    return parts.session->loggedIn();
+void SpotifyAccount::resetSession() {
+    sessionAttempt.reset();
+    savedData.clear();
+    pendingWay.reset();
+    parts.session->logout();
+    parts.web->forgetTokens();
 }
 
 bool SpotifyAccount::hasSavedLogin() const {
     return SpotifyClient::LoadCredentials(file).has_value();
 }
 
-QString SpotifyAccount::username() const {
-    return parts.session->username();
-}
-
 void SpotifyAccount::onLoggedInChanged(bool loggedIn) {
-    if (!loggedIn) {
+    const auto attempt = sessionAttempt;
+    if (!loggedIn || !attempt || !isCurrentAttempt(*attempt)) {
         return;
     }
     const SpotifyProtocol::Credentials& credentials = parts.session->credentials();
@@ -81,35 +92,44 @@ void SpotifyAccount::onLoggedInChanged(bool loggedIn) {
         SpotifyClient::SaveCredentials(file, credentials);
         savedData = credentials.data;
     }
-    if (greeted) {
+    if (state() == State::SignedIn) {
         return;
     }
-    greeted = true;
-    Q_EMIT statusText(tr("Logged in to Spotify as %1").arg(username()));
-    Q_EMIT connected(username());
-    if (const std::optional<Way> way = std::exchange(pendingWay, std::nullopt)) {
+    const QString username = parts.session->username();
+    const std::optional<Way> way = std::exchange(pendingWay, std::nullopt);
+    Q_EMIT statusText(tr("Logged in to Spotify as %1").arg(username));
+    if (completeAuthentication(*attempt, username) && way) {
         Q_EMIT loggedInWith(*way);
     }
 }
 
 void SpotifyAccount::onRefused(int code, const QString& description) {
-    pendingWay.reset();
+    const auto attempt = sessionAttempt;
+    if (!attempt || !isCurrentAttempt(*attempt)) {
+        return;
+    }
+    Refusal refusal = Refusal::Other;
+    QString text;
     switch (static_cast<SpotifyProtocol::LoginError>(code)) {
         case SpotifyProtocol::LoginError::BadCredentials:
             SpotifyClient::ForgetCredentials(file);
-            savedData.clear();
-            Q_EMIT statusText(tr("The Spotify login has expired: log in again"));
-            Q_EMIT refused(Refusal::Expired);
-            return;
+            text = tr("The Spotify login has expired: log in again");
+            refusal = Refusal::Expired;
+            break;
         case SpotifyProtocol::LoginError::PremiumAccountRequired:
-            Q_EMIT statusText(tr("Spotify Premium is needed to play"));
-            Q_EMIT refused(Refusal::PremiumRequired);
-            return;
-        default: break;
+            text = tr("Spotify Premium is needed to play");
+            refusal = Refusal::PremiumRequired;
+            break;
+        default:
+            text = tr("Spotify refused the login: %1").arg(description.isEmpty() ? QString::number(code) : description);
+            break;
     }
-    const QString reason = description.isEmpty() ? QString::number(code) : description;
-    Q_EMIT statusText(tr("Spotify refused the login: %1").arg(reason));
-    Q_EMIT refused(Refusal::Other);
+    resetSession();
+    if (isCurrentAttempt(*attempt)) {
+        Q_EMIT statusText(text);
+        failAuthentication(*attempt);
+    }
+    Q_EMIT refused(refusal);
 }
 
 }  // namespace App
