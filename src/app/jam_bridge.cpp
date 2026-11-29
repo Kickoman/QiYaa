@@ -2,7 +2,6 @@
 
 #include "app/account.h"
 #include "app/settings.h"
-#include "app/spotify_account.h"
 #include "app/window_set.h"
 #include "core/jam_mode.h"
 #include "core/player.h"
@@ -131,24 +130,6 @@ JamBridge::JamBridge(const Parts& bridgeParts, QObject* parent)
     });
 
     connect(parts.account, &Account::connected, parts.window, &Ui::JamWindow::setHostName);
-    parts.account->setPreservePlayerOnLogout([this] { return parts.host->phase() != Jam::HostPhase::None; });
-    const auto logout = [this](const QString& source) {
-        parts.host->removeCatalog(source);
-        if (parts.host->phase() != Jam::HostPhase::None) {
-            parts.player->setSourceEnabled(source, false);
-        }
-    };
-    connect(parts.account, &Account::loggingOut, this, [logout] { logout(QStringLiteral("yandex")); });
-    connect(parts.account, &Account::connected, this, [this] {
-        parts.player->setSourceEnabled(QStringLiteral("yandex"), true);
-    });
-    if (parts.spotify) {
-        connect(parts.spotify, &SpotifyAccount::loggingOut, this, [logout] { logout(QStringLiteral("spotify")); });
-        connect(parts.spotify, &SpotifyAccount::connected, this, [this] {
-            parts.player->setSourceEnabled(QStringLiteral("spotify"), true);
-        });
-    }
-    parts.account->setLikesOnHold([this] { return parts.jamMode->isActive() || storedJamQuestion; });
 }
 
 JamBridge::~JamBridge() = default;
@@ -176,15 +157,16 @@ void JamBridge::offerStored() {
     question->setAttribute(Qt::WA_DeleteOnClose);
     QPushButton* yes = question->addButton(tr("Continue"), QMessageBox::AcceptRole);
     QPushButton* no = question->addButton(tr("End it"), QMessageBox::DestructiveRole);
+    question->setEscapeButton(question->addButton(tr("Cancel"), QMessageBox::RejectRole));
     question->setDefaultButton(yes);
     connect(question, &QMessageBox::finished, this, [this, question, yes, no] {
-        // Closed without an answer: the jam stays stored, and the next start asks again.
+        storedJamQuestion.clear();
         if (question->clickedButton() == yes) {
             parts.host->continueStored();
             parts.windows->setVisible(parts.window, true);
         } else if (question->clickedButton() == no) {
             parts.host->discardStored();
-            parts.account->queueLikes();  // the question is still open here: no hold
+            Q_EMIT storedJamDiscarded();
         }
     });
     storedJamQuestion = question;

@@ -307,6 +307,21 @@ default offscreen screen, where the scale tests skip themselves).
   and the `Player`'s retry timer alone ends a wait for the network
   ([src/core](../core/README.md#failures-during-playback)).
 
+### Account changes and the queue
+
+A successful login re-enables the account's local source and refreshes the catalogues
+advertised to guests. After a Yandex login or an explicit decision to discard a stored jam,
+the application loads the likes into an empty queue with playback stopped. This requires a
+connected Yandex account, an inactive jam and a closed restore question.
+
+The application handles both accounts' `loggingOut` signals before the credentials are
+cleared. In a jam build, it tells `HostSession` to remove the catalogue from the room,
+including a stored room (HOST-39). While a room is active or being created, the player
+removes that source from local playback and preserves the order of other sources (HOST-40).
+Otherwise Yandex logout clears the queue and invalidates any pending source load. Spotify
+logout outside a jam leaves the queue intact. `HostSession` keeps the guest catalogue
+unavailable through reconnects and re-login until a room snapshot confirms the cleanup.
+
 ### Skins
 
 `loadSkin(path)` loads `path` with the base skin as the fallback. On `Skins::Error` it shows
@@ -321,15 +336,13 @@ bundled skin, or the path picked in the file dialog.
 class Account : public QObject {
 public:
     struct TokenFiles { QString own; QStringList imported; QString ownDirectory; };
-    struct Parts { Yandex::ApiClient* api; Yandex::Library* library; Core::Player* player;
-                   YandexSource::Catalog* catalog; QNetworkAccessManager* network; QWidget* dialogParent; };
+    struct Parts { Yandex::ApiClient* api; Yandex::Library* library;
+                   QNetworkAccessManager* network; QWidget* dialogParent; };
     Account(const Parts& parts, TokenFiles files, QObject* parent = nullptr);
-    void setLikesOnHold(std::function<bool()> onHold);   // asked when a login succeeds
     void start();                                      // the token, or the login dialog
     void login();                                      // modal dialog
     void logout();
     void applyToken(const QString& token, bool save);
-    void queueLikes();                                 // the likes into an empty queue, when logged in
 Q_SIGNALS:
     void statusText(const QString& text);              // for the marquee
     void connected(const QString& displayName);
@@ -355,14 +368,11 @@ rule that an empty own file means "logged out" are in [src/yandex](../yandex/REA
 `applyToken(token, save)` sets the token on `ApiClient`, says `Connecting to Yandex Music…` and
 calls `Library::connectAccount`. On error it says `Login failed: <error>` and emits `failed`. On
 success it calls `Yandex::SaveToken(own, token)` if `save`, says `Hello, <displayName>!`, emits
-`connected`, and, unless the likes are on hold, calls `queueLikes()`:
-`YandexSource::Catalog::playLikes(false)` (the liked tracks without starting playback) if the
-queue is empty and the library logged in.
+`connected`.
 
 `login()` runs `Ui::LoginDialog` modally (`exec()`, a nested event loop) and, on accept, calls
-`applyToken(dialog.token(), true)`. `logout()` emits `loggingOut` before revoking the token.
-During an active Jam, the bridge removes Yandex tracks from playback and keeps the room open
-(HOST-39, HOST-40). Outside Jam, Yandex logout clears the player queue.
+`applyToken(dialog.token(), true)`. `logout()` emits `loggingOut` before clearing the session
+and the token.
 
 **Traps:**
 - `applyToken` leaves a rejected token set on `ApiClient`; the library just stays logged out. The
@@ -420,21 +430,22 @@ public:
     struct Parts { Jam::HostSession* host; Ui::JamWindow* window; Core::JamMode* jamMode; Core::Player* player;
                    Settings* settings; WindowSet* windows; Account* account;
                    Ui::MainWindow* mainWindow; Ui::PlaylistWindow* playlistWindow;
-                   Ui::SearchWindow* searchWindow; SpotifyAccount* spotify; };
+                   Ui::SearchWindow* searchWindow; };
     explicit JamBridge(const Parts& parts, QObject* parent = nullptr);   // connects it all
     void offerStored();                                // HOST-23, when a jam is stored
+    bool isStoredJamQuestionOpen() const;
     void addMenu(QMenu* menu);                         // the Jam submenu and a separator
     void showServerDialog();
     QString trackNote(int row) const;                  // HOST-34
 Q_SIGNALS:
     void statusText(const QString& text);              // for the marquee
+    void storedJamDiscarded();
 };
 ```
 
-The jam's part of the app: the words for what the host session says, the questions it asks, and
-what the account means to the jam. `Application` creates and owns the host session and the jam
-window; the bridge only connects them. A build without the jam compiles `jam_off.cpp` instead of
-`jam_bridge.cpp`: the same class, doing nothing, so `Application` calls it in every build.
+The bridge connects the host session and the jam window, both owned by `Application`. It provides
+the jam's status text and dialogs. A build without the jam uses `jam_off.cpp` and exposes the same
+interface.
 
 - **Statuses**, as `statusText`: a refusal by its reason (below); the end of the jam (`The jam is
   over`, `The jam was ended`, `The jam closed while you were away`, `The jam is over: the server
@@ -453,16 +464,10 @@ window; the bridge only connects them. A build without the jam compiles `jam_off
   catalog id. The session's `changed` calls `jamChanged()`, and `addRefused` calls `jamRefused()`
   with the tracks of that catalog id and the refusal's words (below); every refusal is also the
   status.
-- **Accounts.** Either catalog's explicit logout removes that source from the active player's
-  queue and schedules removal of its waiting room items (HOST-39, HOST-40). The room stays open.
-  Account login re-enables the source in the player.
-- **"Continue the jam?"** (HOST-23). With a stored jam, `offerStored()` opens a `QMessageBox` "A
-  jam was on" / "Continue it? The guests' link stays the same." with "Continue" and "End it". It is
-  not modal (`open()`): playback and the windows work while it waits, and a test on the offscreen
-  platform does not block. "Continue" calls `continueStored()` and shows the jam window; "End it"
-  calls `discardStored()` and `Account::queueLikes()`, which does not ask the hold: the question is
-  still open inside its own `finished`. Closing it without an answer keeps the jam stored for the
-  next start.
+- **"Continue the jam?"** (HOST-23). `offerStored()` opens a question about a stored room.
+  "Continue" resumes the room and shows the jam window. "End it" discards the room and emits
+  `storedJamDiscarded` after the question closes. "Cancel", Escape and closing the window keep
+  the room stored for the next start.
 - **The Jam submenu:** "Start…" (no jam) or "Jam window" (a jam is on or being created), which show
   the jam window; "Join…", disabled until Kickoman/QiYaa#16; "End", enabled while a jam is on,
   which asks "End the jam? The guests will see that it is over." in a modal `QMessageBox` and then

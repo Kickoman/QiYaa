@@ -1,7 +1,5 @@
 #include "app/account.h"
 
-#include "core/player.h"
-#include "sources/yandex/catalog.h"
 #include "ui/login_dialog.h"
 #include "yandex/api_client.h"
 #include "yandex/library.h"
@@ -18,12 +16,7 @@ namespace App {
 Account::Account(const Parts& accountParts, TokenFiles tokenFiles, QObject* parent)
     : QObject(parent)
     , parts(accountParts)
-    , files(std::move(tokenFiles))
-    , likesOnHold([] { return false; }) { }
-
-void Account::setLikesOnHold(std::function<bool()> onHold) {
-    likesOnHold = std::move(onHold);
-}
+    , files(std::move(tokenFiles)) { }
 
 void Account::start() {
     const Yandex::TokenSource token = Yandex::FindToken(files.own, files.imported);
@@ -46,15 +39,8 @@ void Account::login() {
     applyToken(dialog.token(), true);
 }
 
-void Account::setPreservePlayerOnLogout(std::function<bool()> preserve) {
-    preservePlayerOnLogout = std::move(preserve);
-}
-
 void Account::logout() {
-    Q_EMIT loggingOut();  // HOST-32: the guests search through this account
-    if (!preservePlayerOnLogout || !preservePlayerOnLogout()) {
-        parts.player->clear();
-    }
+    Q_EMIT loggingOut();
     parts.library->logout();
     Yandex::ForgetToken(files.own);
     Q_EMIT statusText(tr("You have logged out"));
@@ -74,16 +60,7 @@ void Account::applyToken(const QString& token, bool save) {
         }
         Q_EMIT statusText(tr("Hello, %1!").arg(account.displayName));
         Q_EMIT connected(account.displayName);
-        if (!likesOnHold()) {
-            queueLikes();
-        }
     });
-}
-
-void Account::queueLikes() {
-    if (parts.player->entries().isEmpty() && parts.library->isLoggedIn()) {
-        parts.catalog->playLikes(false);
-    }
 }
 
 }  // namespace App

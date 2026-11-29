@@ -1,4 +1,6 @@
+#include "app/account.h"
 #include "app/application.h"
+#include "app/spotify_account.h"
 #include "app/window_set.h"
 #include "core/continuation.h"
 #include "core/cover_cache.h"
@@ -7,6 +9,8 @@
 #ifdef QIYAA_HAVE_JAM
 #include "jam/host_session.h"
 #include "jam/session_store.h"
+#include "sources/spotify/tracks.h"
+#include "support/fake_access_point.h"
 #include "support/jam_stub_server.h"
 #endif
 #include "sources/yandex/tracks.h"
@@ -37,6 +41,9 @@
 #include <QDialog>
 #include <QEvent>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -45,6 +52,8 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
@@ -53,6 +62,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTest>
@@ -60,6 +70,9 @@
 #include <QUrl>
 #include <QVariant>
 #include <QVariantMap>
+#ifdef QIYAA_HAVE_JAM
+#include <QWebSocket>
+#endif
 #include <QWidget>
 
 #include <algorithm>
@@ -205,6 +218,35 @@ SpotifyClient::Endpoints SpotifyEndpointsOf(const Tests::MockHttpServer& server)
     return endpoints;
 }
 
+class LikesRequestCounter : public QNetworkAccessManager {
+public:
+    int requests() const { return likesRequests; }
+
+protected:
+    QNetworkReply* createRequest(Operation operation, const QNetworkRequest& request, QIODevice* data) override {
+        if (operation == GetOperation && request.url().path() == QStringLiteral("/users/42/likes/tracks")) {
+            ++likesRequests;
+        }
+        return QNetworkAccessManager::createRequest(operation, request, data);
+    }
+
+private:
+    int likesRequests = 0;
+};
+
+#ifdef QIYAA_HAVE_JAM
+template <typename T>
+std::optional<T> LastJamMessage(const Tests::JamStubServer& server) {
+    const auto messages = server.messages();
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        if (const auto* message = std::get_if<T>(&*it)) {
+            return *message;
+        }
+    }
+    return std::nullopt;
+}
+#endif
+
 QVariantMap AllSettings(const QString& settingsFile) {
     const QSettings settings(settingsFile, QSettings::IniFormat);
     QVariantMap values;
@@ -244,11 +286,11 @@ private:
         QTemporaryDir directory;
         Tests::JamStubServer jamServer;
         Tests::MockHttpServer catalog;
-        int likesAsked = 0;
+        LikesRequestCounter network;
         std::unique_ptr<App::Application> application;
         QPointer<QMessageBox> question;
 
-        StoredJamStart() {
+        explicit StoredJamStart(int loginDelayMs = 0) {
             const QString settingsFile = directory.filePath(QStringLiteral("settings.ini"));
             QSettings settings(settingsFile, QSettings::IniFormat);
             settings.setValue(QStringLiteral("jam/server"), jamServer.serverUrl());
@@ -261,15 +303,19 @@ private:
                 std::nullopt,
                 {}
             });
-            catalog.fixture("GET", "/account/status", "account-status/ok");
+            catalog.fixture("GET", "/account/status", "account-status/ok", loginDelayMs);
             catalog.fixture("POST", "/tracks/", "tracks/two-tracks");
-            catalog.on("GET", "/users/42/likes/tracks", [this](const Tests::MockRequest&) {
-                ++likesAsked;
-                return Tests::MockResponse{200, Tests::Fixture(QStringLiteral("users-likes-tracks/string-ids"))};
-            });
+            catalog.fixture("GET", "/users/42/likes/tracks", "users-likes-tracks/string-ids");
+            launch();
+        }
+
+        void launch() {
+            application.reset();
             qputenv("QIYAA_TOKEN", "test-token");
-            App::Application::Options options = OptionsWithSettings(settingsFile);
+            App::Application::Options options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
             options.offline = false;
+            options.network = &network;
+            options.spotifyEndpoints = SpotifyEndpointsOf(catalog);
             application = std::make_unique<App::Application>(options);
             application->api()->setBaseUrl(catalog.baseUrl());
             application->start();
@@ -315,6 +361,8 @@ private:
     }
 
 private Q_SLOTS:
+    void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+
     void init() {
         App::Application::Options options;
         options.offline = true;
@@ -1496,6 +1544,170 @@ private Q_SLOTS:
 #endif
     }
 
+    void yandexLoginQueuesTheLikesOnlyIntoAnEmptyQueue_data() {
+        QTest::addColumn<bool>("alreadyHasTracks");
+        QTest::newRow("empty") << false;
+        QTest::newRow("nonempty") << true;
+    }
+
+    void yandexLoginQueuesTheLikesOnlyIntoAnEmptyQueue() {
+        QFETCH(bool, alreadyHasTracks);
+        Tests::MockHttpServer catalog;
+        QTemporaryDir directory;
+        LikesRequestCounter network;
+        auto options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
+        options.network = &network;
+        App::Application app(options);
+        catalog.fixture("GET", "/account/status", "account-status/ok");
+        catalog.fixture("GET", "/users/42/likes/tracks", "users-likes-tracks/string-ids");
+        catalog.fixture("POST", "/tracks/", "tracks/two-tracks");
+        app.api()->setBaseUrl(catalog.baseUrl());
+        Core::Player* player = app.player();
+        if (alreadyHasTracks) {
+            player->setSource({.title = QStringLiteral("Mine"), .head = YandexSource::TracksOf(MakeTracks(1))}, false);
+        }
+        app.account()->applyToken(QStringLiteral("test-token"), false);
+        QTRY_VERIFY(app.library()->isLoggedIn());
+        if (alreadyHasTracks) {
+            QCOMPARE(player->queueTitle(), QStringLiteral("Mine"));
+            QCOMPARE(player->entries().size(), 1);
+            QCOMPARE(network.requests(), 0);
+        } else {
+            QTRY_COMPARE(player->entries().size(), 2);
+            QCOMPARE(network.requests(), 1);
+        }
+        QCOMPARE(player->state(), Core::Player::State::Stopped);
+        app.account()->logout();
+        QVERIFY(player->entries().isEmpty());
+    }
+
+    void yandexLogoutInvalidatesThePendingLikesLoad() {
+        Tests::MockHttpServer catalog;
+        QTemporaryDir directory;
+        QNetworkAccessManager network;
+        bool tracksReplied = false;
+        auto options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
+        options.network = &network;
+        App::Application app(options);
+        app.api()->setBaseUrl(catalog.baseUrl());
+        catalog.fixture("GET", "/account/status", "account-status/ok");
+        catalog.fixture("GET", "/users/42/likes/tracks", "users-likes-tracks/string-ids");
+        catalog.on("POST", "/tracks/", [&app](const Tests::MockRequest&) {
+            app.account()->logout();
+            return Tests::MockResponse{200, Tests::Fixture(QStringLiteral("tracks/two-tracks"))};
+        });
+        connect(&network, &QNetworkAccessManager::finished, &app, [&](QNetworkReply* reply) {
+            tracksReplied |= reply->url().path() == QStringLiteral("/tracks/");
+        });
+        app.account()->applyToken(QStringLiteral("test-token"), false);
+        QTRY_VERIFY(tracksReplied);
+        QVERIFY(!app.library()->isLoggedIn());
+        QVERIFY(app.player()->entries().isEmpty());
+    }
+
+    void explicitCatalogLogoutKeepsTheJamAndCleansUpBeforeReadvertising() {  // HOST-39, HOST-40
+#ifdef QIYAA_HAVE_JAM
+        Tests::JamStubServer jamServer;
+        Tests::MockHttpServer catalog;
+        Tests::MockHttpServer spotify;
+        Tests::FakeAccessPointServer accessPoint;
+        QTemporaryDir directory;
+        LikesRequestCounter network;
+        const QString settingsFile = directory.filePath(QStringLiteral("settings.ini"));
+        QSettings settings(settingsFile, QSettings::IniFormat);
+        settings.setValue(QStringLiteral("jam/server"), jamServer.serverUrl());
+        settings.sync();
+        auto options = OptionsWithSettings(settingsFile);
+        options.network = &network;
+        options.spotifyEndpoints = SpotifyEndpointsOf(spotify);
+        App::Application app(options);
+        app.api()->setBaseUrl(catalog.baseUrl());
+        catalog.fixture("GET", "/account/status", "account-status/ok");
+        const QJsonObject endpoints{{ QStringLiteral("accesspoint"), QJsonArray { accessPoint.address() } }};
+        spotify.json("GET", "/", QJsonDocument(endpoints).toJson());
+        app.spotifySession()->setServerKey(Tests::FakeAccessPointKey());
+
+        QVERIFY(app.jamHost()->create(QStringLiteral("Host")));
+        QTRY_VERIFY(jamServer.count() == 1 && !jamServer.received().isEmpty());
+        jamServer.welcome();
+        QTRY_VERIFY(LastJamMessage<Jam::Create>(jamServer));
+        QJsonObject created = Tests::SpecObject(QStringLiteral("jam/protocol/examples/created/ok.json"));
+        created[QStringLiteral("id")] = LastJamMessage<Jam::Create>(jamServer)->id;
+        jamServer.send(QJsonDocument(created).toJson());
+        QTRY_VERIFY(app.jamHost()->isConnected());
+
+        const auto advertised = [&jamServer]() -> std::optional<QStringList> {
+            const auto message = LastJamMessage<Jam::ChangeSettings>(jamServer);
+            return message ? message->searchSources : std::nullopt;
+        };
+        app.account()->applyToken(QStringLiteral("test-token"), false);
+        QTRY_VERIFY(app.library()->isLoggedIn());
+        QTRY_COMPARE(advertised(), std::optional(QStringList{"yandex"}));
+        QCOMPARE(network.requests(), 0);
+        app.spotify()->loginWithToken(QStringLiteral("BQ-token"));
+        QTRY_COMPARE(advertised(), std::optional(QStringList{"yandex", "spotify"}));
+
+        Core::Track first;
+        first.key = {"local", "first"};
+        Core::Track second;
+        second.key = {"local", "second"};
+        const Core::Track yandex = YandexSource::TracksOf(MakeTracks(1)).first();
+        Core::Track spotifyTrack;
+        spotifyTrack.key = {SpotifySource::kSourceName, "0123456789012345678901"};
+        const auto keys = [&app] {
+            QList<Core::TrackKey> result;
+            for (const auto& entry : app.player()->entries()) {
+                result.append(entry.track.key);
+            }
+            return result;
+        };
+        const auto store = Jam::SessionStore(directory.filePath(QStringLiteral("jam-session.json")));
+        app.player()->setSource({.head = { first, yandex, spotifyTrack, second }}, false);
+        app.account()->logout();
+        QCOMPARE(keys(), (QList{first.key, spotifyTrack.key, second.key}));
+        QTRY_COMPARE(advertised(), std::optional(QStringList{"spotify"}));
+        app.spotify()->logout();
+        QCOMPARE(keys(), (QList{first.key, second.key}));
+        QTRY_COMPARE(advertised(), std::optional(QStringList{}));
+        QCOMPARE(app.player()->state(), Core::Player::State::Stopped);
+        QCOMPARE(app.jamHost()->phase(), Jam::HostPhase::Active);
+        QVERIFY(store.load());
+        QCOMPARE(store.load()->catalogCleanup, (QStringList{"yandex", "spotify"}));
+
+        jamServer.last().close();
+        QTRY_VERIFY(!app.jamHost()->isConnected());
+        app.spotify()->loginWithToken(QStringLiteral("BQ-token"));
+        QTRY_VERIFY(app.spotify()->loggedIn());
+        app.player()->setSource({.head = { first, spotifyTrack, second }}, false);
+        QCOMPARE(keys(), (QList{first.key, spotifyTrack.key, second.key}));
+        QTRY_VERIFY(jamServer.count() == 2 && !jamServer.received().isEmpty());
+        jamServer.welcome();
+        QTRY_VERIFY(LastJamMessage<Jam::Resume>(jamServer));
+        const auto resume = *LastJamMessage<Jam::Resume>(jamServer);
+        QCOMPARE(resume.searchSources, std::optional(QStringList{}));
+        const QJsonObject resumed{{"type", "resumed"}, {"id", resume.id}, { "restored", true }};
+        jamServer.send(QJsonDocument(resumed).toJson());
+        QTRY_VERIFY(app.jamHost()->isConnected());
+
+        auto snapshot = Tests::SpecObject(QStringLiteral("jam/protocol/examples/snapshot/ok.json"));
+        auto data = snapshot.value(QStringLiteral("data")).toObject();
+        auto room = data.value(QStringLiteral("room")).toObject();
+        room[QStringLiteral("searchSources")] = QJsonArray{};
+        room[QStringLiteral("queue")] = QJsonArray{};
+        data[QStringLiteral("room")] = room;
+        snapshot[QStringLiteral("data")] = data;
+        jamServer.send(QJsonDocument(snapshot).toJson());
+        QTRY_COMPARE(advertised(), std::optional(QStringList{"spotify"}));
+        QVERIFY(store.load());
+        QVERIFY(store.load()->catalogCleanup.isEmpty());
+        app.jamHost()->end();
+        app.spotify()->logout();
+        QCOMPARE(keys(), (QList{first.key, spotifyTrack.key, second.key}));
+#else
+        QSKIP("built without the jam");
+#endif
+    }
+
     void continuingAStoredJamResumesItAndShowsTheJamWindow() {  // HOST-23
 #ifdef QIYAA_HAVE_JAM
         StoredJamStart start;
@@ -1506,25 +1718,37 @@ private Q_SLOTS:
         QCOMPARE(start.application->jamHost()->phase(), Jam::HostPhase::Active);
         QVERIFY(start.application->jamWindow()->isVisible());
         QVERIFY(start.resumed());
-        QCOMPARE(start.likesAsked, 0);  // the base stays empty
+        QCOMPARE(start.network.requests(), 0);  // the base stays empty
         QVERIFY(start.application->player()->entries().isEmpty());
 #else
         QSKIP("built without the jam");
 #endif
     }
 
+    void endingAStoredJamQueuesTheLikes_data() {
+        QTest::addColumn<bool>("loginFirst");
+        QTest::newRow("login first") << true;
+        QTest::newRow("answer first") << false;
+    }
+
     void endingAStoredJamQueuesTheLikes() {  // HOST-23
 #ifdef QIYAA_HAVE_JAM
-        StoredJamStart start;
+        QFETCH(bool, loginFirst);
+        StoredJamStart start(loginFirst ? 0 : 300);
         QVERIFY(start.question);
-        QVERIFY(start.loggedIn());
-        QCOMPARE(start.likesAsked, 0);  // not while the question waits
+        if (loginFirst) {
+            QVERIFY(start.loggedIn());
+        } else {
+            QVERIFY(!start.application->library()->isLoggedIn());
+        }
+        QCOMPARE(start.network.requests(), 0);  // not while the question waits
         start.answer(QStringLiteral("End it"));
         QVERIFY(!start.application->jamHost()->hasStoredSession());
         QVERIFY(!start.application->jam()->isActive());
         QTRY_COMPARE(start.application->player()->entries().size(), 2);
-        QCOMPARE(start.likesAsked, 1);
         QVERIFY(start.resumed());  // only to end it
+        QCOMPARE(start.network.requests(), 1);
+        QCOMPARE(start.application->player()->state(), Core::Player::State::Stopped);
 #else
         QSKIP("built without the jam");
 #endif
@@ -1559,11 +1783,15 @@ private Q_SLOTS:
         StoredJamStart start;
         QVERIFY(start.question);
         QVERIFY(start.loggedIn());
-        start.question->reject();
+        QVERIFY(start.question->close());
         QTRY_VERIFY(!start.question);
         QVERIFY(start.application->jamHost()->hasStoredSession());
         QCOMPARE(start.application->jamHost()->phase(), Jam::HostPhase::None);
         QCOMPARE(start.jamServer.count(), 0);
+        QCOMPARE(start.network.requests(), 0);
+        start.launch();
+        QVERIFY(start.question);
+        QVERIFY(start.application->jamHost()->hasStoredSession());
 #else
         QSKIP("built without the jam");
 #endif

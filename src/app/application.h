@@ -135,6 +135,11 @@ Q_SIGNALS:
     void skinFailed();
 
 private:
+    void connectCatalogAccounts();
+    void catalogConnected(const QString& source);
+    void catalogLoggingOut(const QString& source);
+    void refreshJamCatalogs();
+    void maybeQueueYandexLikes();
     void applyQuality(Yandex::Quality quality);
 
     Options startOptions;
