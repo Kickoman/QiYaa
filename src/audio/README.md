@@ -136,8 +136,10 @@ public:
     int sourceSampleRate() const;      // the current file's own format; 0 until the decoder opened it
     int sourceChannels() const;
 
-    void setVolume(int percent);       // clamped to 0..100, default 75
-    void setBalance(int balance);      // clamped to -100 (left) .. 100 (right)
+    int volume() const;                // 0..100, default 75
+    int balance() const;               // -100 (left) .. 100 (right), default 0
+    void setVolume(int percent);
+    void setBalance(int balance);
     void setEqualizer(const EqSettings& settings);
 
     void readVisSamples(std::span<float> left, std::span<float> right) const;   // <= 4096 frames
@@ -148,6 +150,8 @@ public:
     void poll();                       // call from a UI timer
 
 Q_SIGNALS:
+    void volumeChanged(int volume);
+    void balanceChanged(int balance);
     void stateChanged(Audio::AudioEngine::State state);
     void trackFinished();
     void trackAdvanced();
@@ -210,6 +214,8 @@ All signals are emitted synchronously on the UI thread:
 
 | Signal | From | When |
 |---|---|---|
+| `volumeChanged` | `setVolume` | the clamped value changes, after the gains are updated |
+| `balanceChanged` | `setBalance` | the normalized value changes, after the gains are updated |
 | `stateChanged` | `beginStream`, `playQueuedNow`, `pause`, `resume`, `stop`, `poll` | the state actually changes |
 | `trackFinished` | `poll` | `Playing`, and the callback has reached the end of the current stream: its end marker, or a stream it may not go on to. Also when the callback had gone on into a stream `clearQueued()` dropped meanwhile. Once per start or seek |
 | `trackAdvanced` | `poll` | the callback plays the queued stream: `currentStream()` is now the former queued id, `queuedStream()` is 0, the position restarts near 0. No `stateChanged` |
@@ -218,8 +224,7 @@ All signals are emitted synchronously on the UI thread:
 
 `poll()` emits at most one signal and returns right after it (`errorOccurred` comes with its
 `stateChanged(Stopped)` and `streamUndecodable`), so a connected slot may call back into the
-engine: `Player` starts the next track from its `trackFinished` slot. Nothing is reported between
-polls; how often `Player` polls is in [src/core](../core/README.md).
+engine: `Player` starts the next track from its `trackFinished` slot. How often `Player` polls is in [src/core](../core/README.md).
 
 ### Position, volume, balance
 
@@ -228,6 +233,10 @@ the device rate. After `beginStream(startSeconds)`, `seek()`, `playQueuedNow()` 
 shows the target (or 0) at once and keeps it until audio from there plays (TR-08). It stands still
 during a pause and an underrun. Once the callback has gone on into the queued stream, and until
 `poll()` moves over, it keeps the last value it saw of the old track.
+
+The engine owns the volume and balance on its Qt thread. Both values can be read and set before
+`init()`. Setters clamp to the ranges above, and `setBalance()` maps values from −7 through +7 to
+the center (0).
 
 Gain = (volume / 100)², so the default 75 gives 0.5625. With b = balance / 100, the left channel is
 multiplied by 1 − b when b > 0 and the right by 1 + b when b < 0. After the gains every sample is

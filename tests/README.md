@@ -549,6 +549,8 @@ seen, position, state, current and queued stream ids.
   plus the time since the seek and one device period.
 - `seekingWhilePausedPlaysAtOnceOnResume`: on pause, a seek shows the target and keeps it. The
   decoder fills the queue meanwhile, so `resume()` goes straight to `Playing` (one `stateChanged`).
+- The mixer setters work before device initialization. They clamp their inputs, snap balance
+  values from −7 through +7 to zero, and announce only changes to normalized values.
 - `seekingAheadWhileTheDownloadStallsWaitsForIt`: with 3 s of 12 downloaded, a seek to 7 s and
   then one to 8 s while the first waits for bytes; once the rest arrives, audio plays from 8 s and
   the track does not end. Without opening the interrupted source again, dr_mp3 takes the
@@ -718,9 +720,8 @@ events go through `QCoreApplication::sendEvent`, which is synchronous.
 - a Player with three Yandex tracks ("Песня 1…3" by "Кино", 200 s each, ids `100`…`102` of album
   `7`), and a `Core::SourceRegistry` with the Yandex source for the covers and web pages;
 - a `CoverCache` in a temporary directory;
-- `MediaControls` hooks: a volume of 0..100 that starts at 50, a `setVolume` that emits
-  `volumeChanged` only on a change (as `MainWindow::setVolume` does, which the app wires to
-  `volumeChanged`), and a raise counter.
+- `MediaControls` hooks read and set the engine's volume, initially 50. The engine's
+  `volumeChanged` is forwarded to `MediaControls`. The raise hook increments a counter.
 
 The service is `org.mpris.MediaPlayer2.qiyaatest` at `/org/mpris/MediaPlayer2`. `ChangeSink`
 collects `org.freedesktop.DBus.Properties.PropertiesChanged`.
@@ -728,7 +729,8 @@ collects `org.freedesktop.DBus.Properties.PropertiesChanged`.
 - `mpris:length` is in microseconds: 200,000 ms gives 200,000,000.
 - `mpris:trackid` of track `100` of album `7` is `/io/github/kickoman/qiyaa/track/yandex/100_3a7`
   (`:` is `_3a`), and `xesam:url` its music.yandex.ru page.
-- D-Bus `Volume` 0.3 arrives at the hook as 30.
+- D-Bus `Volume` 0.3 sets the engine to 30, is readable, and is announced in
+  `PropertiesChanged`. A repeated write at 0.3 emits no volume notification.
 - While stopped, `CanSeek` is false and `Seek` must not act as "past the end = next".
 - `appSideChangesAreAnnounced`: changes made in the app, not over D-Bus, must reach clients too.
 - `secondInstanceGetsItsOwnName` stands for a second copy of the app with a second named bus
@@ -741,6 +743,9 @@ collects `org.freedesktop.DBus.Properties.PropertiesChanged`.
 - The default stack is the main window, then the equalizer below it, then the playlist, at
   275×116, 275×116 and 275×232. `WindowSet::snapshot()` is 275×464.
 - `Drag(widget, local, delta)` sends a press, one move and a release.
+- The main window's wheel and both windows' mixer sliders act on the engine. A restart test
+  checks both windows' slider images with legacy `volume` and `balance` keys, compares them
+  after a direct engine change and verifies that `saveState()` persists the engine's values.
 - The Milkdrop window is off by default. It opens right of the equalizer, at the main window's
   bottom-right corner. Without `QIYAA_HAVE_MILKDROP`, `milkdropWindow()` is null and
   `WindowSet::setVisible` does nothing for it.

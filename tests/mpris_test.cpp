@@ -23,6 +23,7 @@
 #include <QTest>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -68,7 +69,6 @@ private:
     std::unique_ptr<Core::CoverCache> covers;
     std::unique_ptr<Integrations::MediaControls> controls;
     std::unique_ptr<Integrations::Mpris> mpris;
-    int volume = 50;
     int raised = 0;
     QString gdbus;
 
@@ -94,21 +94,22 @@ private Q_SLOTS:
         api->setBaseUrl(QStringLiteral("http://127.0.0.1:9"));  // nothing listens: link requests fail fast
         library = std::make_unique<Yandex::Library>(api.get());
         engine = std::make_unique<Audio::AudioEngine>();
+        engine->setVolume(50);
         yandexSource = std::make_unique<YandexSource::Source>(library.get());
         sources.add(YandexSource::kSourceName, yandexSource.get());
         player = std::make_unique<Core::Player>(engine.get(), &sources);
         covers = std::make_unique<Core::CoverCache>(nullptr, coverDirectory.path());
         Integrations::MediaControls::Hooks hooks;
-        hooks.volume = [this] { return volume; };
-        hooks.setVolume = [this](int value) {
-            if (value == volume) {
-                return;
-            }
-            volume = value;
-            Q_EMIT controls->volumeChanged();
-        };
+        hooks.volume = [this] { return engine->volume(); };
+        hooks.setVolume = [this](int value) { engine->setVolume(value); };
         hooks.raise = [this] { ++raised; };
         controls = std::make_unique<Integrations::MediaControls>(player.get(), &sources, covers.get(), hooks);
+        connect(
+            engine.get(),
+            &Audio::AudioEngine::volumeChanged,
+            controls.get(),
+            &Integrations::MediaControls::volumeChanged
+        );
         mpris = std::make_unique<Integrations::Mpris>(controls.get(), QStringLiteral("qiyaatest"));
         QVERIFY(mpris->isRegistered());
         QCOMPARE(mpris->serviceName(), kService);
@@ -193,7 +194,7 @@ private Q_SLOTS:
         const QString setMethod = QStringLiteral("org.freedesktop.DBus.Properties.Set");
         const QString playerInterfaceName = QStringLiteral("org.mpris.MediaPlayer2.Player");
         gdbusCall({setMethod, playerInterfaceName, QStringLiteral("Volume"), QStringLiteral("<0.3>")});
-        QCOMPARE(volume, 30);
+        QCOMPARE(engine->volume(), 30);
         gdbusCall({setMethod, playerInterfaceName, QStringLiteral("Shuffle"), QStringLiteral("<true>")});
         QVERIFY(player->shuffle());
         gdbusCall({setMethod, playerInterfaceName, QStringLiteral("LoopStatus"), QStringLiteral("<'Playlist'>")});
@@ -204,13 +205,25 @@ private Q_SLOTS:
             [&] {
                 bool volumeChanged = false, shuffleChanged = false;
                 for (const auto& change : sink.changes) {
-                    volumeChanged = volumeChanged || change.contains("Volume");
+                    volumeChanged = volumeChanged || qFuzzyCompare(change.value("Volume").toDouble(), 0.3);
                     shuffleChanged = shuffleChanged || change.contains("Shuffle");
                 }
                 return volumeChanged && shuffleChanged;
             },
             3000
         ));
+
+        sink.changes.clear();
+        QSignalSpy volumeChanges(controls.get(), &Integrations::MediaControls::volumeChanged);
+        QCOMPARE(
+            gdbusCall({setMethod, playerInterfaceName, QStringLiteral("Volume"), QStringLiteral("<0.3>")}),
+            QStringLiteral("()")
+        );
+        QCOMPARE(engine->volume(), 30);
+        QCOMPARE(volumeChanges.size(), 0);
+        QVERIFY(std::none_of(sink.changes.cbegin(), sink.changes.cend(), [](const QVariantMap& change) {
+            return change.contains(QStringLiteral("Volume"));
+        }));
     }
 
     void appSideChangesAreAnnounced() {
@@ -224,7 +237,7 @@ private Q_SLOTS:
             SLOT(onChanged(QString, QVariantMap, QStringList))
         ));
         player->setShuffle(false);
-        controls->hooks().setVolume(80);
+        engine->setVolume(80);
         QVERIFY(QTest::qWaitFor(
             [&] {
                 bool volumeChanged = false, shuffleChanged = false;

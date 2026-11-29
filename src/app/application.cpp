@@ -109,6 +109,9 @@ Application::Application(const Options& options, QObject* parent)
     connect(&corePlayer, &Core::Player::modesChanged, this, [this] {
         settings.setShuffleAlgorithm(corePlayer.shuffleAlgorithm());
     });
+    const MainWindowState mainState = settings.mainWindow();
+    audioEngine.setVolume(mainState.volume);
+    audioEngine.setBalance(mainState.balance);
     if (startOptions.audio) {
         if (const Audio::AudioEngine::InitResult initResult = audioEngine.init(); !initResult.ok) {
             qWarning("Audio: %s", qPrintable(initResult.message));
@@ -364,9 +367,6 @@ Application::Application(const Options& options, QObject* parent)
     });
     connect(jamBridge.get(), &JamBridge::statusText, mainWindowInstance.get(), &Ui::MainWindow::setStatusText);
 
-    const MainWindowState mainState = settings.mainWindow();
-    mainWindowInstance->setVolume(mainState.volume);
-    mainWindowInstance->setBalance(mainState.balance);
     mainWindowInstance->setVisMode(static_cast<Ui::MainWindow::VisMode>(mainState.visMode));
     mainWindowInstance->setShowsRemainingTime(mainState.remainingTime);
     connect(mainWindowInstance.get(), &Ui::MainWindow::eqToggleRequested, this, [this] {
@@ -396,24 +396,23 @@ Application::Application(const Options& options, QObject* parent)
         mainWindowInstance.get(),
         &Ui::MainWindow::setStatusText
     );
-    equalizerWindowInstance->setMixer(mainWindowInstance->volume(), mainWindowInstance->balance());
-    connect(mainWindowInstance.get(), &Ui::MainWindow::volumeChanged, this, [this](int volume) {
-        equalizerWindowInstance->setMixer(volume, mainWindowInstance->balance());
-    });
-    connect(mainWindowInstance.get(), &Ui::MainWindow::balanceChanged, this, [this](int balance) {
-        equalizerWindowInstance->setMixer(mainWindowInstance->volume(), balance);
-    });
+    const auto syncEqualizerMixer = [this] {
+        equalizerWindowInstance->setMixer(audioEngine.volume(), audioEngine.balance());
+    };
+    syncEqualizerMixer();
+    connect(&audioEngine, &Audio::AudioEngine::volumeChanged, equalizerWindowInstance.get(), syncEqualizerMixer);
+    connect(&audioEngine, &Audio::AudioEngine::balanceChanged, equalizerWindowInstance.get(), syncEqualizerMixer);
     connect(
         equalizerWindowInstance.get(),
         &Ui::EqualizerWindow::volumeRequested,
-        mainWindowInstance.get(),
-        &Ui::MainWindow::setVolume
+        &audioEngine,
+        &Audio::AudioEngine::setVolume
     );
     connect(
         equalizerWindowInstance.get(),
         &Ui::EqualizerWindow::balanceRequested,
-        mainWindowInstance.get(),
-        &Ui::MainWindow::setBalance
+        &audioEngine,
+        &Audio::AudioEngine::setBalance
     );
 
     connect(windowSet.get(), &WindowSet::saveRequested, this, &Application::saveState);
@@ -421,15 +420,15 @@ Application::Application(const Options& options, QObject* parent)
 
     if (startOptions.mediaIntegration) {
         Integrations::MediaControls::Hooks hooks;
-        hooks.volume = [this] { return mainWindowInstance->volume(); };
-        hooks.setVolume = [this](int volume) { mainWindowInstance->setVolume(volume); };
+        hooks.volume = [this] { return audioEngine.volume(); };
+        hooks.setVolume = [this](int volume) { audioEngine.setVolume(volume); };
         hooks.raise = [this] { windowSet->bringToFront(); };
         hooks.quit = [this] { quit(); };
         mediaControls =
             std::make_unique<Integrations::MediaControls>(&corePlayer, &trackSources, coverCache.get(), hooks);
         connect(
-            mainWindowInstance.get(),
-            &Ui::MainWindow::volumeChanged,
+            &audioEngine,
+            &Audio::AudioEngine::volumeChanged,
             mediaControls.get(),
             &Integrations::MediaControls::volumeChanged
         );
@@ -579,8 +578,8 @@ void Application::quit() {
 
 void Application::saveState() {
     settings.setMainWindow(MainWindowState{
-        mainWindowInstance->volume(),
-        mainWindowInstance->balance(),
+        audioEngine.volume(),
+        audioEngine.balance(),
         static_cast<int>(mainWindowInstance->visMode()),
         mainWindowInstance->showsRemainingTime()
     });

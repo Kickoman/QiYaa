@@ -317,11 +317,6 @@ public:
 
     MainWindow(Core::Player* player, Audio::AudioEngine* engine, const Skins::Skin* skin, QWidget* parent = nullptr);
 
-    void setVolume(int value);                  // clamped to 0..100
-    void setBalance(int value);                 // clamped to -100..100; |value| < 8 becomes 0
-    int volume() const;                         // 75 at start
-    int balance() const;
-
     void setEqButton(bool on);                  // the owner reports whether EQ / playlist are shown
     void setPlaylistButton(bool on);
 
@@ -341,8 +336,6 @@ Q_SIGNALS:
     void menuRequested(QPoint globalPos);          // options button or right click
     void sourcesMenuRequested(QPoint globalPos);   // eject button
     void minimizedChanged(bool minimized);
-    void volumeChanged(int volume);                // only when the value changed
-    void balanceChanged(int balance);
 };
 ```
 
@@ -351,8 +344,9 @@ the `AudioEngine` are not owned and must outlive the window. What plays, where a
 come from the `Player` (`state()`, `positionSeconds()`, `stateChanged`; the looks are the table in
 [src/core](../core/README.md#phases-and-state)). The engine gives only what is the sound's own:
 volume and balance, the visualization samples, the source's rate and channels.
-`setVolume`/`setBalance` push the value to the `AudioEngine` every time, the signals fire only on a
-change. `Player::noticed`, worded by `NoticeText`, is connected to `setStatusText`; so are both
+The mixer sliders and volume wheel write to the engine. The window reads the values from the
+engine when painting and schedules a repaint on either mixer signal.
+`Player::noticed`, worded by `NoticeText`, is connected to `setStatusText`; so are both
 catalogues' `noticed` (Yandex Music's and the local files'), worded by `SourceNoticeText`, by
 `src/app`.
 
@@ -454,10 +448,10 @@ stores `autoOn()` and nothing else acts on it. The presets button opens a menu: 
 load `.eqf`, save `.eqf`, then `Audio::BuiltinEqPresets()`. A preset or a reset keeps the current
 `enabled`.
 
-In shade mode the volume and balance sliders belong to the main window: they emit
-`volumeRequested`/`balanceRequested`, the app forwards them to `MainWindow` and mirrors the values
-back with `setMixer`. Each thumb has three sprites, chosen by which third of the range the value is
-in.
+In shade mode the volume and balance sliders emit `volumeRequested`/`balanceRequested`. The app
+routes the requests to the engine and reflects its current values via `setMixer`, which updates
+the display without emitting requests. Each thumb has three sprites, chosen by which third of
+the range the value is in.
 
 The graph is a natural cubic spline (port of webamp's `spline.js`; tridiagonal system for the
 slopes, solved with the Thomas algorithm) through the 10 band values at x = 0, 12, …, 108, sampled

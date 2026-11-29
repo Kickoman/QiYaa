@@ -62,18 +62,22 @@ public:
     int sourceSampleRate() const { return sourceRate; }
     int sourceChannels() const { return sourceChannelCount; }
 
+    int volume() const { return volumePercent; }
+    int balance() const { return balancePercent; }
     void setVolume(int percent);
+    void setBalance(int balance);
     void setEqualizer(const EqSettings& settings);
 
     void readVisSamples(std::span<float> left, std::span<float> right) const;
     VisReadResult readNewVisSamples(uint32_t cursor, std::span<float> stereo) const;
     uint32_t visCursor() const;
     int outputSampleRate() const;
-    void setBalance(int balance);
 
     void poll();
 
 Q_SIGNALS:
+    void volumeChanged(int volume);
+    void balanceChanged(int balance);
     void stateChanged(Audio::AudioEngine::State state);
     void trackFinished();
     void trackAdvanced();

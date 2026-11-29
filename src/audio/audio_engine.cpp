@@ -441,13 +441,26 @@ int AudioEngine::outputSampleRate() const {
 }
 
 void AudioEngine::setVolume(int percent) {
-    volumePercent = std::clamp(percent, 0, 100);
+    percent = std::clamp(percent, 0, 100);
+    if (percent == volumePercent) {
+        return;
+    }
+    volumePercent = percent;
     updateGains();
+    Q_EMIT volumeChanged(volumePercent);
 }
 
 void AudioEngine::setBalance(int balance) {
-    balancePercent = std::clamp(balance, -100, 100);
+    balance = std::clamp(balance, -100, 100);
+    if (std::abs(balance) < 8) {
+        balance = 0;
+    }
+    if (balance == balancePercent) {
+        return;
+    }
+    balancePercent = balance;
     updateGains();
+    Q_EMIT balanceChanged(balancePercent);
 }
 
 void AudioEngine::updateGains() {

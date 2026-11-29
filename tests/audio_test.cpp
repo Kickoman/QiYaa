@@ -144,6 +144,50 @@ private Q_SLOTS:
         qInfo("backend: %s", qPrintable(engine.backendName()));
     }
 
+    void volumeChangesOnlyWhenTheClampedValueChanges() {
+        AudioEngine mixer;
+        QSignalSpy changes(&mixer, &AudioEngine::volumeChanged);
+        QCOMPARE(mixer.volume(), 75);
+
+        mixer.setVolume(75);
+        mixer.setVolume(-1);
+        mixer.setVolume(0);
+        mixer.setVolume(101);
+        mixer.setVolume(100);
+
+        QCOMPARE(mixer.volume(), 100);
+        QCOMPARE(changes.size(), 2);
+        QCOMPARE(changes.at(0).at(0).toInt(), 0);
+        QCOMPARE(changes.at(1).at(0).toInt(), 100);
+    }
+
+    void balanceChangesOnlyWhenTheNormalizedValueChanges() {
+        AudioEngine mixer;
+        QSignalSpy changes(&mixer, &AudioEngine::balanceChanged);
+        QCOMPARE(mixer.balance(), 0);
+
+        mixer.setBalance(-7);
+        mixer.setBalance(7);
+        mixer.setBalance(-8);
+        QCOMPARE(mixer.balance(), -8);
+        mixer.setBalance(-7);
+        QCOMPARE(mixer.balance(), 0);
+        mixer.setBalance(8);
+        QCOMPARE(mixer.balance(), 8);
+        mixer.setBalance(-101);
+        mixer.setBalance(-100);
+        mixer.setBalance(101);
+        mixer.setBalance(100);
+
+        QCOMPARE(mixer.balance(), 100);
+        QCOMPARE(changes.size(), 5);
+        QCOMPARE(changes.at(0).at(0).toInt(), -8);
+        QCOMPARE(changes.at(1).at(0).toInt(), 0);
+        QCOMPARE(changes.at(2).at(0).toInt(), 8);
+        QCOMPARE(changes.at(3).at(0).toInt(), -100);
+        QCOMPARE(changes.at(4).at(0).toInt(), 100);
+    }
+
     void streamsInChunksAndPlays() {
         QSignalSpy finished(&engine, &Audio::AudioEngine::trackFinished);
         engine.beginStream();
