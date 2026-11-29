@@ -129,7 +129,11 @@ JamBridge::JamBridge(const Parts& bridgeParts, QObject* parent)
         );
     });
 
-    connect(parts.account, &Account::connected, parts.window, &Ui::JamWindow::setHostName);
+    connect(parts.account, &Account::stateChanged, this, [this](Account::State state) {
+        if (state == Account::State::SignedIn) {
+            parts.window->setHostName(parts.account->displayName());
+        }
+    });
 }
 
 JamBridge::~JamBridge() = default;

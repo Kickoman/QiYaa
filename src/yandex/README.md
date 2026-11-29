@@ -357,7 +357,9 @@ Q_SIGNALS:
 **Traps:**
 - `tracksByIds({})` calls back synchronously, before it returns.
 - A user-scoped call before `connectAccount` has succeeded requests `/users//…` and fails.
-- A failed `connectAccount` keeps the previous account.
+- A failed `connectAccount` keeps the previous account in the library. The account controller
+  clears the rejected session. Logout or a newer `connectAccount` supersedes an outstanding
+  profile request. Its late reply is discarded before publishing the profile or calling back.
 - Embedded tracks are all or nothing: one item without a title makes the library fetch every id
   again, and an item shaped `{"track": {…}}` without a top-level `id` adds an empty id to that
   request.

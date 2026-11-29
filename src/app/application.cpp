@@ -7,6 +7,7 @@
 #include "app/spotify_account.h"
 #include "app/telemetry_bridge.h"
 #include "app/window_set.h"
+#include "app/yandex_account.h"
 #include "audio/equalizer.h"
 #include "core/cover_cache.h"
 #include "integrations/media_controls.h"
@@ -178,9 +179,9 @@ Application::Application(const Options& options, QObject* parent)
          .menuText = QT_TRANSLATE_NOOP("App::MainMenu", "Lyrics"),
          .key = QKeySequence(Qt::ALT | Qt::Key_L)}
     );
-    accountControl = std::make_unique<Account>(
-        Account::Parts{&apiClient, &yandexLibrary, networkManager, mainWindowInstance.get()},
-        Account::TokenFiles{TokenFile(), YaampTokenFiles(), ConfigDirectory()}
+    accountControl = std::make_unique<YandexAccount>(
+        YandexAccount::Parts{&apiClient, &yandexLibrary, networkManager, mainWindowInstance.get()},
+        YandexAccount::TokenFiles{TokenFile(), YaampTokenFiles(), ConfigDirectory()}
     );
     connect(accountControl.get(), &Account::statusText, mainWindowInstance.get(), &Ui::MainWindow::setStatusText);
     const QString spotifyCredentials = temporaryDirectory
@@ -193,10 +194,7 @@ Application::Application(const Options& options, QObject* parent)
         spotifyCredentials
     );
     connect(
-        spotifyAccountControl.get(),
-        &SpotifyAccount::statusText,
-        mainWindowInstance.get(),
-        &Ui::MainWindow::setStatusText
+        spotifyAccountControl.get(), &Account::statusText, mainWindowInstance.get(), &Ui::MainWindow::setStatusText
     );
     searchWindowInstance = std::make_unique<Ui::SearchWindow>(
         QList<Ui::SearchWindow::Tab>{
@@ -224,8 +222,8 @@ Application::Application(const Options& options, QObject* parent)
     connect(searchWindowInstance.get(), &Ui::SearchWindow::loginRequested, this, [this](int tab) {
         if (tab == 0) {
             QTimer::singleShot(0, accountControl.get(), &Account::login);
-        } else {
-            QTimer::singleShot(0, spotifyAccountControl.get(), &SpotifyAccount::login);
+        } else if (tab == 1) {
+            QTimer::singleShot(0, spotifyAccountControl.get(), &Account::login);
         }
     });
 #if defined(QIYAA_HAVE_MILKDROP)
@@ -484,31 +482,40 @@ Application::Application(const Options& options, QObject* parent)
 Application::~Application() = default;
 
 void Application::connectCatalogAccounts() {
-    connect(accountControl.get(), &Account::connected, this, [this] { catalogConnected(YandexSource::kSourceName); });
-    connect(accountControl.get(), &Account::loggingOut, this, [this] {
-        catalogLoggingOut(YandexSource::kSourceName);
-        QTimer::singleShot(0, searchWindowInstance.get(), qOverload<>(&Ui::SearchWindow::update));
-    });
-    connect(jamBridge.get(), &JamBridge::storedJamDiscarded, this, &Application::maybeQueueYandexLikes);
-
-    spotifyCatalog.setLoggedIn(spotifyAccountControl->loggedIn());
-    connect(spotifyAccountControl.get(), &SpotifyAccount::connected, this, [this] {
-        if (settings.spotifyDeviceId().isEmpty()) {
-            settings.setSpotifyDeviceId(spotifyDeviceId);
-        }
-        spotifyCatalog.setLoggedIn(true);
-        catalogConnected(SpotifySource::kSourceName);
-    });
-    connect(spotifyAccountControl.get(), &SpotifyAccount::loggingOut, this, [this] {
-        catalogLoggingOut(SpotifySource::kSourceName);
-    });
-    const auto spotifyGone = [this] {
-        spotifyCatalog.setLoggedIn(false);
+    const auto catalogDisconnected = [this] {
         refreshJamCatalogs();
         searchWindowInstance->update();
     };
-    connect(spotifyAccountControl.get(), &SpotifyAccount::loggedOut, this, spotifyGone);
-    connect(spotifyAccountControl.get(), &SpotifyAccount::refused, this, spotifyGone);
+    connect(accountControl.get(), &Account::stateChanged, this, [this, catalogDisconnected](Account::State state) {
+        if (state == Account::State::SignedIn) {
+            catalogConnected(YandexSource::kSourceName);
+        } else if (state == Account::State::SignedOut) {
+            catalogDisconnected();
+        }
+    });
+    connect(accountControl.get(), &Account::loggingOut, this, [this] { catalogLoggingOut(YandexSource::kSourceName); });
+    connect(jamBridge.get(), &JamBridge::storedJamDiscarded, this, &Application::maybeQueueYandexLikes);
+
+    connect(
+        spotifyAccountControl.get(),
+        &Account::stateChanged,
+        this,
+        [this, catalogDisconnected](Account::State state) {
+            if (state == Account::State::SignedIn) {
+                if (settings.spotifyDeviceId().isEmpty()) {
+                    settings.setSpotifyDeviceId(spotifyDeviceId);
+                }
+                spotifyCatalog.setLoggedIn(true);
+                catalogConnected(SpotifySource::kSourceName);
+            } else if (state == Account::State::SignedOut) {
+                spotifyCatalog.setLoggedIn(false);
+                catalogDisconnected();
+            }
+        }
+    );
+    connect(spotifyAccountControl.get(), &Account::loggingOut, this, [this] {
+        catalogLoggingOut(SpotifySource::kSourceName);
+    });
 }
 
 void Application::catalogConnected(const QString& source) {
@@ -540,7 +547,7 @@ void Application::refreshJamCatalogs() {
 }
 
 void Application::maybeQueueYandexLikes() {
-    if (yandexLibrary.isLoggedIn() && corePlayer.entries().isEmpty() && !jamMode.isActive()
+    if (accountControl->state() == Account::State::SignedIn && corePlayer.entries().isEmpty() && !jamMode.isActive()
         && !jamBridge->isStoredJamQuestionOpen()) {
         catalog.playLikes(false);
     }
@@ -554,8 +561,11 @@ void Application::start() {
         return;
     }
     jamBridge->offerStored();
-    accountControl->start();
-    spotifyAccountControl->start();
+    if (!accountControl->restore() && accountControl->state() == Account::State::SignedOut) {
+        mainWindowInstance->setStatusText(tr("Log in: right click → Log in"));
+        QTimer::singleShot(0, accountControl.get(), &Account::login);
+    }
+    spotifyAccountControl->restore();
 }
 
 bool Application::loadSkin(const QString& path) {

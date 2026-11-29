@@ -2,11 +2,7 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="be" sourcelanguage="en">
 <context>
-    <name>App::Account</name>
-    <message>
-        <source>Log in: right click → Log in</source>
-        <translation>Увайдзіце: правы клік → Увайсці</translation>
-    </message>
+    <name>App::YandexAccount</name>
     <message>
         <source>You have logged out</source>
         <translation>Вы выйшлі з акаўнта</translation>
@@ -26,6 +22,10 @@
 </context>
 <context>
     <name>App::Application</name>
+    <message>
+        <source>Log in: right click → Log in</source>
+        <translation>Увайдзіце: правы клік → Увайсці</translation>
+    </message>
     <message>
         <source>Cannot load the skin: %1</source>
         <translation>Не ўдалося загрузіць скін: %1</translation>

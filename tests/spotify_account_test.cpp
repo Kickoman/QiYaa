@@ -23,6 +23,8 @@
 
 namespace {
 
+using State = App::Account::State;
+
 const QString kDeviceId = QString(40, u'd');
 
 SpotifyClient::Endpoints EndpointsOf(const Tests::MockHttpServer& server) {
@@ -45,6 +47,7 @@ struct Stack {
     QTemporaryDir directory;
     QString file = directory.filePath(QStringLiteral("spotify-credentials"));
     App::SpotifyAccount account{App::SpotifyAccount::Parts{&session, &web, &network, nullptr, EndpointsOf(http)}, file};
+    App::Account& base = account;
     QStringList texts;
 
     Stack() {
@@ -78,7 +81,8 @@ class TestSpotifyAccount : public QObject {
 private Q_SLOTS:
     void nothingHappensWithoutSavedCredentials() {
         Stack stack;
-        stack.account.start();
+        QVERIFY(!stack.base.restore());
+        QCOMPARE(stack.base.state(), State::SignedOut);
         QTest::qWait(100);
         QCOMPARE(stack.accessPoint.connectionCount(), 0);
         QVERIFY(stack.texts.isEmpty());
@@ -90,20 +94,38 @@ private Q_SLOTS:
         stack.accessPoint.welcomeBlob = {5, 6};
         QSignalSpy ways(&stack.account, &App::SpotifyAccount::loggedInWith);
         QVERIFY(stack.account.hasSavedLogin());
-        stack.account.start();
-        QTRY_VERIFY(stack.account.loggedIn());
+        QSignalSpy states(&stack.base, &App::Account::stateChanged);
+        QVERIFY(stack.base.restore());
+        QCOMPARE(stack.base.state(), State::SigningIn);
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QCOMPARE(states.size(), 2);
+        QCOMPARE(states.at(0).at(0).value<State>(), State::SigningIn);
+        QCOMPARE(states.at(1).at(0).value<State>(), State::SignedIn);
+        QCOMPARE(stack.base.displayName(), QStringLiteral("owner"));
         QVERIFY(ways.isEmpty());
         QTRY_COMPARE(stack.texts.value(0), QStringLiteral("Logged in to Spotify as owner"));
         QCOMPARE(SpotifyClient::LoadCredentials(stack.file)->data, (SpotifyProtocol::TBytes{5, 6}));
     }
 
+    void aTokenLoginSavesTheReusableCredentialsNotTheToken_data() {
+        QTest::addColumn<bool>("replaceRestore");
+        QTest::newRow("signed out") << false;
+        QTest::newRow("replace restore") << true;
+    }
+
     void aTokenLoginSavesTheReusableCredentialsNotTheToken() {  // SPOT-03
+        QFETCH(bool, replaceRestore);
         Stack stack;
         stack.accessPoint.welcomeBlob = {7, 7};
         QSignalSpy ways(&stack.account, &App::SpotifyAccount::loggedInWith);
         QVERIFY(!stack.account.hasSavedLogin());
+        if (replaceRestore) {
+            stack.save({1, 2, 3});
+            QVERIFY(stack.base.restore());
+            QCOMPARE(stack.base.state(), State::SigningIn);
+        }
         stack.account.loginWithToken(QStringLiteral("BQ-token"), App::SpotifyAccount::Way::Browser);
-        QTRY_VERIFY(stack.account.loggedIn());
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
         QCOMPARE(ways.size(), 1);
         QCOMPARE(ways.first().at(0).value<App::SpotifyAccount::Way>(), App::SpotifyAccount::Way::Browser);
         const std::optional<SpotifyProtocol::Credentials> saved = SpotifyClient::LoadCredentials(stack.file);
@@ -119,9 +141,19 @@ private Q_SLOTS:
         stack.save({1, 2, 3});
         stack.accessPoint.loginRefusal = static_cast<int>(SpotifyProtocol::LoginError::BadCredentials);
         QSignalSpy refusals(&stack.account, &App::SpotifyAccount::refused);
-        stack.account.start();
+        QSignalSpy failed(&stack.base, &App::Account::loginFailed);
+        QSignalSpy states(&stack.base, &App::Account::stateChanged);
+        QSignalSpy loggedOut(&stack.base, &App::Account::loggedOut);
+        QVERIFY(stack.base.restore());
         QTRY_COMPARE(stack.texts.value(0), QStringLiteral("The Spotify login has expired: log in again"));
         QCOMPARE(refusals.size(), 1);
+        QCOMPARE(failed.size(), 1);
+        QCOMPARE(states.size(), 2);
+        QCOMPARE(states.at(0).at(0).value<State>(), State::SigningIn);
+        QCOMPARE(states.at(1).at(0).value<State>(), State::SignedOut);
+        QCOMPARE(stack.base.state(), State::SignedOut);
+        QVERIFY(stack.base.displayName().isEmpty());
+        QVERIFY(loggedOut.isEmpty());
         QCOMPARE(refusals.first().at(0).value<App::SpotifyAccount::Refusal>(), App::SpotifyAccount::Refusal::Expired);
         QVERIFY(!QFile::exists(stack.file));
     }
@@ -144,15 +176,88 @@ private Q_SLOTS:
     void logoutForgetsTheCredentials() {  // SPOT-06
         Stack stack;
         stack.save({1, 2, 3});
-        stack.account.start();
-        QTRY_VERIFY(stack.account.loggedIn());
-        QSignalSpy loggedOut(&stack.account, &App::SpotifyAccount::loggedOut);
-        stack.account.logout();
-        QCOMPARE(loggedOut.size(), 1);
-        QVERIFY(!stack.account.hasSavedLogin());
-        QVERIFY(!stack.account.loggedIn());
-        QVERIFY(!QFile::exists(stack.file));
+        QVERIFY(stack.base.restore());
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QStringList events;
+        connect(&stack.base, &App::Account::loggingOut, this, [&] {
+            events << "loggingOut";
+            QCOMPARE(stack.base.state(), State::SignedIn);
+            QCOMPARE(stack.base.displayName(), QStringLiteral("owner"));
+            QVERIFY(stack.session.loggedIn());
+            QVERIFY(stack.account.hasSavedLogin());
+        });
+        connect(&stack.base, &App::Account::stateChanged, this, [&](State state) {
+            QCOMPARE(state, State::SignedOut);
+            events << "stateChanged";
+        });
+        connect(&stack.base, &App::Account::loggedOut, this, [&] {
+            events << "loggedOut";
+            QCOMPARE(stack.base.state(), State::SignedOut);
+            QVERIFY(stack.base.displayName().isEmpty());
+            QVERIFY(!stack.session.loggedIn());
+            QVERIFY(!stack.account.hasSavedLogin());
+            QVERIFY(!QFile::exists(stack.file));
+        });
+        stack.base.logout();
+        QCOMPARE(events, (QStringList{"loggingOut", "stateChanged", "loggedOut"}));
         QCOMPARE(stack.texts.last(), QStringLiteral("You have logged out of Spotify"));
+    }
+
+    void aDroppedConnectionKeepsTheSignedInAccount() {  // SPOT-18
+        Stack stack;
+        QSignalSpy ways(&stack.account, &App::SpotifyAccount::loggedInWith);
+        stack.account.loginWithToken(QStringLiteral("BQ-token"));
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QCOMPARE(ways.size(), 1);
+        const QString name = stack.base.displayName();
+        QVERIFY(!name.isEmpty());
+        const QStringList texts = stack.texts;
+        QSignalSpy states(&stack.base, &App::Account::stateChanged);
+        QSignalSpy loggingOut(&stack.base, &App::Account::loggingOut);
+        QSignalSpy loggedOut(&stack.base, &App::Account::loggedOut);
+        QSignalSpy failed(&stack.base, &App::Account::loginFailed);
+        QSignalSpy transport(&stack.session, &SpotifyClient::Session::loggedInChanged);
+        connect(&stack.session, &SpotifyClient::Session::loggedInChanged, this, [&](bool connected) {
+            if (!connected) {
+                QCOMPARE(stack.base.state(), State::SignedIn);
+                QCOMPARE(stack.base.displayName(), name);
+            }
+        });
+        stack.accessPoint.welcomeBlob = {8, 9};
+        stack.accessPoint.dropConnections();
+        QTRY_COMPARE(transport.size(), 2);
+        QCOMPARE(transport.at(0).at(0).toBool(), false);
+        QCOMPARE(transport.at(1).at(0).toBool(), true);
+        QCOMPARE(stack.base.state(), State::SignedIn);
+        QCOMPARE(stack.base.displayName(), name);
+        QCOMPARE(stack.texts, texts);
+        QCOMPARE(ways.size(), 1);
+        QVERIFY(states.isEmpty());
+        QVERIFY(loggingOut.isEmpty());
+        QVERIFY(loggedOut.isEmpty());
+        QVERIFY(failed.isEmpty());
+        QCOMPARE(SpotifyClient::LoadCredentials(stack.file)->data, (SpotifyProtocol::TBytes{8, 9}));
+    }
+
+    void aTerminalRefusalAfterAConnectionDropSignsOut() {  // SPOT-04, SPOT-18
+        Stack stack;
+        stack.account.loginWithToken(QStringLiteral("BQ-token"));
+        QTRY_COMPARE(stack.base.state(), State::SignedIn);
+        QSignalSpy states(&stack.base, &App::Account::stateChanged);
+        QSignalSpy loggingOut(&stack.base, &App::Account::loggingOut);
+        QSignalSpy loggedOut(&stack.base, &App::Account::loggedOut);
+        QSignalSpy failed(&stack.base, &App::Account::loginFailed);
+        stack.accessPoint.loginRefusal = static_cast<int>(SpotifyProtocol::LoginError::BadCredentials);
+        stack.accessPoint.dropConnections();
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(states.size(), 1);
+        QCOMPARE(states.first().at(0).value<State>(), State::SignedOut);
+        QCOMPARE(stack.base.state(), State::SignedOut);
+        QVERIFY(stack.base.displayName().isEmpty());
+        QVERIFY(!stack.session.loggedIn());
+        QVERIFY(!stack.account.hasSavedLogin());
+        QVERIFY(loggingOut.isEmpty());
+        QVERIFY(loggedOut.isEmpty());
     }
 };
 

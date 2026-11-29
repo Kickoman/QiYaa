@@ -60,12 +60,12 @@ class SkinnedWindow;
 
 namespace App {
 
-class Account;
 class JamBridge;
 class MainMenu;
 class SpotifyAccount;
 class TelemetryBridge;
 class WindowSet;
+class YandexAccount;
 
 class Application : public QObject {
     Q_OBJECT
@@ -112,7 +112,7 @@ public:
     Jam::HostSession* jamHost() const { return jamHostSession.get(); }
 
     WindowSet* windows() const { return windowSet.get(); }
-    Account* account() const { return accountControl.get(); }
+    YandexAccount* account() const { return accountControl.get(); }
     SpotifyAccount* spotify() const { return spotifyAccountControl.get(); }
     SpotifyClient::Session* spotifySession() { return &spotifyClientSession; }
     SpotifyClient::Web* spotifyApi() { return &spotifyWeb; }
@@ -187,7 +187,7 @@ private:
     std::unique_ptr<Ui::MilkdropWindow> milkdropWindowInstance;
     std::unique_ptr<Ui::JamWindow> jamWindowInstance;
     std::unique_ptr<WindowSet> windowSet;
-    std::unique_ptr<Account> accountControl;
+    std::unique_ptr<YandexAccount> accountControl;
     std::unique_ptr<SpotifyAccount> spotifyAccountControl;
     std::unique_ptr<JamBridge> jamBridge;
     std::unique_ptr<TelemetryBridge> telemetryBridge;

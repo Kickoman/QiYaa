@@ -1,7 +1,7 @@
-#include "app/account.h"
 #include "app/application.h"
 #include "app/spotify_account.h"
 #include "app/window_set.h"
+#include "app/yandex_account.h"
 #include "core/continuation.h"
 #include "core/cover_cache.h"
 #include "core/jam_mode.h"
@@ -52,6 +52,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPoint>
@@ -599,14 +600,22 @@ private Q_SLOTS:
         QCOMPARE(DialogAfterChoosing(presetsItem(QStringLiteral("Save to .eqf…"))), QStringLiteral("Save the preset"));
     }
 
-    void eachSourceHasASubmenuAndTheSpotifyLoginAsksAfterTheMenuIsGone() {
+    void eachSourceHasASubmenuAndAsksForLoginAfterTheMenuIsGone() {
         Tests::MockHttpServer spotify;
         QTemporaryDir directory;
         QVERIFY(directory.isValid());
         App::Application::Options options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
         options.spotifyEndpoints = SpotifyEndpointsOf(spotify);
+        const QUrl localProxy(spotify.baseUrl());
+        QNetworkAccessManager network;
+        network.setProxy(
+            QNetworkProxy(QNetworkProxy::HttpProxy, localProxy.host(), static_cast<quint16>(localProxy.port()))
+        );
+        options.network = &network;
         App::Application configured(options);
         configured.start();
+        QSignalSpy yandexFailed(configured.account(), &App::Account::loginFailed);
+        QSignalSpy spotifyFailed(configured.spotify(), &App::Account::loginFailed);
         QVERIFY(QTest::qWaitForWindowExposed(configured.mainWindow()));
         Q_EMIT configured.mainWindow()->menuRequested(QPoint(100, 100));
         auto* yandex = configured.mainWindow()->findChild<QMenu*>(QStringLiteral("yandexMenu"));
@@ -627,6 +636,51 @@ private Q_SLOTS:
         QCOMPARE(
             DialogAfterChoosing(OpenMenuItem(QStringLiteral("Log in to Spotify…"))), QStringLiteral("Log in to Spotify")
         );
+        Q_EMIT configured.mainWindow()->sourcesMenuRequested(QPoint(100, 100));
+        QCOMPARE(
+            DialogAfterChoosing(OpenMenuItem(QStringLiteral("Log in to Yandex Music…"))),
+            QStringLiteral("Log in to Yandex Music")
+        );
+        QCOMPARE(configured.account()->state(), App::Account::State::SignedOut);
+        QCOMPARE(configured.spotify()->state(), App::Account::State::SignedOut);
+        QVERIFY(yandexFailed.isEmpty());
+        QVERIFY(spotifyFailed.isEmpty());
+    }
+
+    void spotifySearchRemainsAvailableUntilReconnectIsRefused() {  // SPOT-18
+#ifdef QIYAA_HAVE_JAM
+        Tests::MockHttpServer spotify;
+        Tests::FakeAccessPointServer accessPoint;
+        QTemporaryDir directory;
+        auto options = OptionsWithSettings(directory.filePath(QStringLiteral("settings.ini")));
+        options.readOnlySettings = true;
+        options.spotifyEndpoints = SpotifyEndpointsOf(spotify);
+        App::Application app(options);
+        const QJsonObject endpoints{{ QStringLiteral("accesspoint"), QJsonArray { accessPoint.address() } }};
+        spotify.json("GET", "/", QJsonDocument(endpoints).toJson());
+        app.spotifySession()->setServerKey(Tests::FakeAccessPointKey());
+        app.spotifySession()->setReconnectDelaysMs({50});
+
+        app.spotify()->loginWithToken(QStringLiteral("BQ-token"));
+        QTRY_VERIFY(app.spotifyPicks()->canSearch());
+        const QString displayName = app.spotify()->displayName();
+        QSignalSpy failed(app.spotify(), &App::Account::loginFailed);
+        bool disconnected = false;
+        connect(app.spotifySession(), &SpotifyClient::Session::loggedInChanged, this, [&](bool connected) {
+            if (!connected) {
+                disconnected = true;
+                QVERIFY(app.spotifyPicks()->canSearch());
+                QCOMPARE(app.spotify()->displayName(), displayName);
+            }
+        });
+        accessPoint.loginRefusal = static_cast<int>(SpotifyProtocol::LoginError::BadCredentials);
+        accessPoint.dropConnections();
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(disconnected);
+        QVERIFY(!app.spotifyPicks()->canSearch());
+#else
+        QSKIP("the fake access point is linked in the Jam build");
+#endif
     }
 
     void defaultLayoutIsStacked() {
@@ -1677,7 +1731,7 @@ private Q_SLOTS:
         jamServer.last().close();
         QTRY_VERIFY(!app.jamHost()->isConnected());
         app.spotify()->loginWithToken(QStringLiteral("BQ-token"));
-        QTRY_VERIFY(app.spotify()->loggedIn());
+        QTRY_COMPARE(app.spotify()->state(), App::Account::State::SignedIn);
         app.player()->setSource({.head = { first, spotifyTrack, second }}, false);
         QCOMPARE(keys(), (QList{first.key, spotifyTrack.key, second.key}));
         QTRY_VERIFY(jamServer.count() == 2 && !jamServer.received().isEmpty());

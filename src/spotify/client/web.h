@@ -84,6 +84,7 @@ private:
     qint64 bearerUntilMs = 0;
     QList<TReady> waiting;
     bool fetching = false;
+    quint64 tokenRequest = 0;
 };
 
 }  // namespace SpotifyClient

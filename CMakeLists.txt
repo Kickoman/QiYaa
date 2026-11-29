@@ -494,7 +494,8 @@ qiyaa_add_module(app
     src/app/spotify_account.cpp src/app/spotify_account.h
     src/app/telemetry_bridge.h
     src/app/translations.cpp    src/app/translations.h
-    src/app/window_set.cpp      src/app/window_set.h)
+    src/app/window_set.cpp      src/app/window_set.h
+    src/app/yandex_account.cpp  src/app/yandex_account.h)
 target_link_libraries(qiyaa_app
     PUBLIC qiyaa_audio qiyaa_core qiyaa_lrclib qiyaa_skins qiyaa_sources_local qiyaa_sources_spotify
         qiyaa_sources_yandex qiyaa_spotify_client qiyaa_yandex

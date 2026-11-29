@@ -103,13 +103,14 @@ QString StationTypeTitle(const QString& type) {
 
 void AddLibraryActions(
     QMenu* menu,
+    const AccountMenuState& state,
     Yandex::Library* library,
     YandexSource::Catalog* catalog,
     std::function<void()> searchRequested,
     std::function<void()> loginRequested,
     std::function<void()> logoutRequested
 ) {
-    if (!library->isLoggedIn()) {
+    if (!state.signedIn) {
         menu->addAction(
             QCoreApplication::translate("Ui::LibraryMenu", "Log in to Yandex Music…"), menu, loginRequested
         );
@@ -216,7 +217,7 @@ void AddLibraryActions(
     menu->addAction(QCoreApplication::translate("Ui::LibraryMenu", "Search…"), menu, searchRequested);
 
     menu->addSeparator();
-    const QString name = library->account().displayName;
+    const QString& name = state.displayName;
     menu->addAction(QCoreApplication::translate("Ui::LibraryMenu", "Log out (%1)").arg(name), menu, logoutRequested);
 }
 
@@ -259,13 +260,13 @@ void AddTrackActions(
 
 void AddSpotifyActions(
     QMenu* menu,
-    const SpotifyMenuState& state,
+    const AccountMenuState& state,
     SpotifySource::Catalog* catalog,
     std::function<void()> searchRequested,
     std::function<void()> loginRequested,
     std::function<void()> logoutRequested
 ) {
-    if (!state.loggedIn) {
+    if (!state.signedIn) {
         menu->addAction(QCoreApplication::translate("Ui::LibraryMenu", "Log in to Spotify…"), menu, loginRequested);
         return;
     }
@@ -301,7 +302,7 @@ void AddSpotifyActions(
     menu->addAction(QCoreApplication::translate("Ui::LibraryMenu", "Search…"), menu, searchRequested);
     menu->addSeparator();
     menu->addAction(
-        QCoreApplication::translate("Ui::LibraryMenu", "Log out (%1)").arg(state.username), menu, logoutRequested
+        QCoreApplication::translate("Ui::LibraryMenu", "Log out (%1)").arg(state.displayName), menu, logoutRequested
     );
 }
 

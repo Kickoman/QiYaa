@@ -63,6 +63,10 @@ void Web::forgetTokens() {
     clientTokenUntilMs = 0;
     bearer.clear();
     bearerUntilMs = 0;
+    ++tokenRequest;
+    WebReply failure = Failure(tr("not logged in to Spotify"));
+    failure.status = 401;
+    finishTokens(&failure);
 }
 
 WebReply Web::ReplyOf(QNetworkReply* reply) {
@@ -113,8 +117,11 @@ void Web::fetchClientToken(const QByteArray& body, int round) {
     request.setRawHeader("User-Agent", agent);
     request.setTransferTimeout(kTimeoutMs);
     QNetworkReply* reply = post(request, body);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, round] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, round, requestId = tokenRequest] {
         reply->deleteLater();
+        if (requestId != tokenRequest) {
+            return;
+        }
         const WebReply result = ReplyOf(reply);
         if (!result.ok()) {
             reportFailed(result);
@@ -163,8 +170,11 @@ void Web::fetchBearer(const QByteArray& requestBody, int round) {
     request.setRawHeader("User-Agent", agent);
     request.setTransferTimeout(kTimeoutMs);
     QNetworkReply* reply = post(request, body);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, round] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, round, requestId = tokenRequest] {
         reply->deleteLater();
+        if (requestId != tokenRequest) {
+            return;
+        }
         const WebReply result = ReplyOf(reply);
         if (!result.ok()) {
             reportFailed(result);

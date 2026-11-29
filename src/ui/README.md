@@ -1059,9 +1059,11 @@ track(s)" now "%1: %n track(s)" (test `theCatalogsNoticesReadAsItsStatusesDid`).
 ## Library menu — `library_menu.h/.cpp`
 
 ```cpp
+struct AccountMenuState { bool signedIn = false; QString displayName; };
 void AddLibraryActions(
     QMenu* menu,                           // the Yandex Music submenu
-    Yandex::Library* library,              // logged in or not, and the lists the items offer
+    const AccountMenuState& state,         // account availability and display name
+    Yandex::Library* library,              // the lists the items offer
     YandexSource::Catalog* catalog,        // what every item plays
     std::function<void()> searchRequested, // "Search…": the caller opens the search window
     std::function<void()> loginRequested,  // the only item when not logged in
@@ -1074,8 +1076,7 @@ void AddTrackActions(
     const Core::SourceRegistry* sources,   // the target's web page
     const Core::Track* track               // target of like/dislike/radio/open; nullptr disables them
 );
-struct SpotifyMenuState { bool loggedIn = false; QString username; };
-void AddSpotifyActions(QMenu* menu, const SpotifyMenuState& state, SpotifySource::Catalog* catalog,
+void AddSpotifyActions(QMenu* menu, const AccountMenuState& state, SpotifySource::Catalog* catalog,
                        std::function<void()> searchRequested, std::function<void()> loginRequested,
                        std::function<void()> logoutRequested);
 ```

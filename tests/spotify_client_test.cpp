@@ -30,6 +30,7 @@
 #include <QUrlQuery>
 
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -387,6 +388,39 @@ private Q_SLOTS:
             clientTokens += recorded.path == QLatin1String("/v1/clienttoken") ? 1 : 0;
         }
         QCOMPARE(clientTokens, 1);
+    }
+
+    void forgettingWebTokensInvalidatesAnUnfinishedBearerFetch() {
+        Stack stack;
+        QVERIFY(stack.loginStored());
+        std::function<void()> release;
+        stack.http.on("POST", QStringLiteral("/v3/login"), [&release](const MockRequest&) {
+            ProtoWriter ok;
+            ok.string(1, "owner").string(2, "old-bearer").varint(4, 3600);
+            ProtoWriter reply;
+            reply.message(1, ok);
+            return MockResponse{
+                .body = Bytes(reply.data()),
+                .defer = [&release](std::function<void()> send) { release = std::move(send); }
+            };
+        });
+        const SpotifyClient::WebRequest request{.path = QStringLiteral("/thing")};
+        QList<int> statuses;
+        const auto done = [&](const SpotifyClient::WebReply& reply) { statuses << reply.status; };
+        stack.web.spclient(request, done);
+        QTRY_VERIFY(release);
+        stack.session.logout();
+        stack.web.forgetTokens();
+        QCOMPARE(statuses, QList{401});
+
+        QSignalSpy replies(&stack.network, &QNetworkAccessManager::finished);
+        release();
+        QTRY_COMPARE(replies.size(), 1);
+        stack.http.json("GET", request.path, "{}");
+        stack.web.spclient(request, done);
+        QTRY_COMPARE(statuses.size(), 2);
+        QCOMPARE(statuses.last(), 401);
+        QVERIFY(!stack.http.last(request.path));
     }
 
     void webReportsAFailedRequestOnceWithItsStatus() {
