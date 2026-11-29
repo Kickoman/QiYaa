@@ -600,9 +600,10 @@ private Q_SLOTS:
     }
 
     void catalogCleanupSurvivesStoredResumeUntilSnapshotConfirmsIt() {  // HOST-39
-        auto stored = StoredSession();
-        stored.catalogCleanup = QStringList{"spotify"};
-        Stack stack(&library, stored, QStringList{"yandex", "spotify"});
+        Stack stack(&library, StoredSession(), QStringList{"yandex", "spotify"});
+        stack.host.removeCatalog(QStringLiteral("spotify"));
+        QVERIFY(stack.store.load());
+        QCOMPARE(stack.store.load()->catalogCleanup, QStringList{"spotify"});
         stack.host.continueStored();
         QVERIFY(stack.open());
         QVERIFY(stack.waitSent(1));

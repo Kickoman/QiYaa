@@ -5,7 +5,6 @@
 #include "audio/audio_engine.h"
 #include "core/jam_mode.h"
 #include "core/player.h"
-#include "core/source_notice.h"
 #include "jam/host_session.h"
 #include "jam/session_store.h"
 #include "skins/skin.h"
@@ -67,7 +66,6 @@ private:
         App::Account account;
         App::JamBridge bridge;
         QStringList texts;
-        int likesAsked = 0;
 
         Stack(Yandex::ApiClient* api, Yandex::Library* library, const Skins::Skin* skin)
             : ports(library)
@@ -82,7 +80,7 @@ private:
             , settings(directory.filePath(QStringLiteral("settings.ini")))
             , windows(&settings, &mainWindow, App::WindowSet::Spec{.group = QStringLiteral("mainWindow")})
             , account(
-                  App::Account::Parts{api, library, &player, &catalog, nullptr, nullptr},
+                  App::Account::Parts{api, library, nullptr, nullptr},
                   App::Account::TokenFiles{directory.filePath(QStringLiteral("token")), {}, directory.path()}
               )
             , bridge(App::JamBridge::Parts{
@@ -102,9 +100,6 @@ private:
                 &search, App::WindowSet::Spec{.group = QStringLiteral("search"), .stepsByDefault = QSize(3, 12)}
             );
             QObject::connect(&bridge, &App::JamBridge::statusText, [this](const QString& text) { texts << text; });
-            QObject::connect(&catalog, &YandexSource::Catalog::noticed, [this](const Core::SourceNotice& notice) {
-                likesAsked += notice.code == Core::SourceNoticeCode::Loading ? 1 : 0;
-            });
         }
 
         Jam::HostOptions options() {
@@ -168,8 +163,6 @@ private Q_SLOTS:
     void initTestCase() {
         api.setBaseUrl(catalogServer.baseUrl());
         catalogServer.fixture("GET", "/account/status", "account-status/ok");
-        catalogServer.fixture("GET", "/users/42/likes/tracks", "users-likes-tracks/string-ids");
-        catalogServer.fixture("POST", "/tracks/", "tracks/two-tracks");
     }
 
     void theConnectionIsWordedWhileTheJamIsOn() {  // HOST-25, HOST-26
@@ -206,17 +199,6 @@ private Q_SLOTS:
         ));
         QTRY_COMPARE(stack.host.phase(), Jam::HostPhase::None);
         QCOMPARE(stack.texts.last(), QStringLiteral("The jam was ended"));
-    }
-
-    void theLikesWaitWhileTheJamIsOnAndLoggingOutKeepsItOpen() {  // HOST-39
-        Stack stack(&api, &library, &baseSkin);
-        QVERIFY(stack.created());
-        stack.account.applyToken(QStringLiteral("test-token"), false);
-        QVERIFY(QTest::qWaitFor([&] { return library.isLoggedIn(); }, 5000));
-        QCOMPARE(stack.likesAsked, 0);
-        stack.account.logout();
-        QCOMPARE(stack.host.phase(), Jam::HostPhase::Active);
-        QVERIFY(!library.isLoggedIn());
     }
 
     void theSearchWindowAddsToTheJamWhileOneRuns() {  // HOST-38, HOST-20

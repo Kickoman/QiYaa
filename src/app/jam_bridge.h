@@ -26,7 +26,6 @@ class SearchWindow;
 namespace App {
 
 class Account;
-class SpotifyAccount;
 class Settings;
 class WindowSet;
 
@@ -44,19 +43,20 @@ public:
         Ui::MainWindow* mainWindow = nullptr;
         Ui::PlaylistWindow* playlistWindow = nullptr;
         Ui::SearchWindow* searchWindow = nullptr;
-        SpotifyAccount* spotify = nullptr;
     };
 
     explicit JamBridge(const Parts& parts, QObject* parent = nullptr);
     ~JamBridge() override;
 
     void offerStored();
+    bool isStoredJamQuestionOpen() const { return !storedJamQuestion.isNull(); }
     void addMenu(QMenu* menu);
     void showServerDialog();
     QString trackNote(int row) const;
 
 Q_SIGNALS:
     void statusText(const QString& text);
+    void storedJamDiscarded();
 
 private:
     void askToEnd();

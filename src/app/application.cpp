@@ -179,7 +179,7 @@ Application::Application(const Options& options, QObject* parent)
          .key = QKeySequence(Qt::ALT | Qt::Key_L)}
     );
     accountControl = std::make_unique<Account>(
-        Account::Parts{&apiClient, &yandexLibrary, &corePlayer, &catalog, networkManager, mainWindowInstance.get()},
+        Account::Parts{&apiClient, &yandexLibrary, networkManager, mainWindowInstance.get()},
         Account::TokenFiles{TokenFile(), YaampTokenFiles(), ConfigDirectory()}
     );
     connect(accountControl.get(), &Account::statusText, mainWindowInstance.get(), &Ui::MainWindow::setStatusText);
@@ -198,20 +198,6 @@ Application::Application(const Options& options, QObject* parent)
         mainWindowInstance.get(),
         &Ui::MainWindow::setStatusText
     );
-    connect(spotifyAccountControl.get(), &SpotifyAccount::connected, this, [this] {
-        if (settings.spotifyDeviceId().isEmpty()) {
-            settings.setSpotifyDeviceId(spotifyDeviceId);
-        }
-        spotifyCatalog.setLoggedIn(true);
-        searchWindowInstance->update();
-    });
-    const auto spotifyGone = [this] {
-        spotifyCatalog.setLoggedIn(false);
-        searchWindowInstance->update();
-    };
-    connect(spotifyAccountControl.get(), &SpotifyAccount::loggedOut, this, spotifyGone);
-    connect(spotifyAccountControl.get(), &SpotifyAccount::refused, this, spotifyGone);
-    spotifyCatalog.setLoggedIn(spotifyAccountControl->loggedIn());
     searchWindowInstance = std::make_unique<Ui::SearchWindow>(
         QList<Ui::SearchWindow::Tab>{
             {QT_TRANSLATE_NOOP("Ui::SearchWindow", "Yandex Music"), &catalog},
@@ -229,12 +215,6 @@ Application::Application(const Options& options, QObject* parent)
          .menuText = QT_TRANSLATE_NOOP("App::MainMenu", "Search"),
          .key = QKeySequence(Qt::CTRL | Qt::Key_F)}
     );
-    connect(
-        accountControl.get(), &Account::connected, searchWindowInstance.get(), qOverload<>(&Ui::SearchWindow::update)
-    );
-    connect(accountControl.get(), &Account::loggingOut, this, [this] {
-        QTimer::singleShot(0, searchWindowInstance.get(), qOverload<>(&Ui::SearchWindow::update));
-    });
     connect(
         searchWindowInstance.get(),
         &Ui::SearchWindow::statusText,
@@ -318,10 +298,10 @@ Application::Application(const Options& options, QObject* parent)
     jamOptions.searchSources = [this] {
         QStringList sources;
         if (catalog.canSearch()) {
-            sources << QStringLiteral("yandex");
+            sources << YandexSource::kSourceName;
         }
         if (spotifyCatalog.canSearch()) {
-            sources << QStringLiteral("spotify");
+            sources << SpotifySource::kSourceName;
         }
         return sources;
     };
@@ -337,11 +317,6 @@ Application::Application(const Options& options, QObject* parent)
     // Next to the settings: a test's or a read-only run's jam stays in its own directory.
     const Jam::SessionStore jamStore(settings.directory() + QStringLiteral("/jam-session.json"));
     jamHostSession = std::make_unique<Jam::HostSession>(&jamMode, &yandexLibrary, jamStore, std::move(jamOptions));
-    const auto refreshJamCatalogs = [this] { jamHostSession->updateSearchSources(); };
-    connect(spotifyAccountControl.get(), &SpotifyAccount::connected, this, refreshJamCatalogs);
-    connect(spotifyAccountControl.get(), &SpotifyAccount::loggedOut, this, refreshJamCatalogs);
-    connect(spotifyAccountControl.get(), &SpotifyAccount::refused, this, refreshJamCatalogs);
-    connect(accountControl.get(), &Account::connected, this, refreshJamCatalogs);
     connect(&networkWatch, &NetworkWatch::back, jamHostSession.get(), &Jam::HostSession::networkBack);  // HOST-26
     jamWindowInstance = std::make_unique<Ui::JamWindow>(jamHostSession.get(), currentSkin.get());
     windowSet->add(
@@ -362,10 +337,10 @@ Application::Application(const Options& options, QObject* parent)
         accountControl.get(),
         mainWindowInstance.get(),
         playlistWindowInstance.get(),
-        searchWindowInstance.get(),
-        spotifyAccountControl.get()
+        searchWindowInstance.get()
     });
     connect(jamBridge.get(), &JamBridge::statusText, mainWindowInstance.get(), &Ui::MainWindow::setStatusText);
+    connectCatalogAccounts();
 
     mainWindowInstance->setVisMode(static_cast<Ui::MainWindow::VisMode>(mainState.visMode));
     mainWindowInstance->setShowsRemainingTime(mainState.remainingTime);
@@ -507,6 +482,69 @@ Application::Application(const Options& options, QObject* parent)
 }
 
 Application::~Application() = default;
+
+void Application::connectCatalogAccounts() {
+    connect(accountControl.get(), &Account::connected, this, [this] { catalogConnected(YandexSource::kSourceName); });
+    connect(accountControl.get(), &Account::loggingOut, this, [this] {
+        catalogLoggingOut(YandexSource::kSourceName);
+        QTimer::singleShot(0, searchWindowInstance.get(), qOverload<>(&Ui::SearchWindow::update));
+    });
+    connect(jamBridge.get(), &JamBridge::storedJamDiscarded, this, &Application::maybeQueueYandexLikes);
+
+    spotifyCatalog.setLoggedIn(spotifyAccountControl->loggedIn());
+    connect(spotifyAccountControl.get(), &SpotifyAccount::connected, this, [this] {
+        if (settings.spotifyDeviceId().isEmpty()) {
+            settings.setSpotifyDeviceId(spotifyDeviceId);
+        }
+        spotifyCatalog.setLoggedIn(true);
+        catalogConnected(SpotifySource::kSourceName);
+    });
+    connect(spotifyAccountControl.get(), &SpotifyAccount::loggingOut, this, [this] {
+        catalogLoggingOut(SpotifySource::kSourceName);
+    });
+    const auto spotifyGone = [this] {
+        spotifyCatalog.setLoggedIn(false);
+        refreshJamCatalogs();
+        searchWindowInstance->update();
+    };
+    connect(spotifyAccountControl.get(), &SpotifyAccount::loggedOut, this, spotifyGone);
+    connect(spotifyAccountControl.get(), &SpotifyAccount::refused, this, spotifyGone);
+}
+
+void Application::catalogConnected(const QString& source) {
+    corePlayer.setSourceEnabled(source, true);
+    refreshJamCatalogs();
+    searchWindowInstance->update();
+    if (source == YandexSource::kSourceName) {
+        maybeQueueYandexLikes();
+    }
+}
+
+void Application::catalogLoggingOut(const QString& source) {
+#ifdef QIYAA_HAVE_JAM
+    jamHostSession->removeCatalog(source);
+    if (jamHostSession->phase() != Jam::HostPhase::None) {
+        corePlayer.setSourceEnabled(source, false);
+        return;
+    }
+#endif
+    if (source == YandexSource::kSourceName) {
+        corePlayer.clear();
+    }
+}
+
+void Application::refreshJamCatalogs() {
+#ifdef QIYAA_HAVE_JAM
+    jamHostSession->updateSearchSources();
+#endif
+}
+
+void Application::maybeQueueYandexLikes() {
+    if (yandexLibrary.isLoggedIn() && corePlayer.entries().isEmpty() && !jamMode.isActive()
+        && !jamBridge->isStoredJamQuestionOpen()) {
+        catalog.playLikes(false);
+    }
+}
 
 void Application::start() {
     windowSet->showAtStart();
